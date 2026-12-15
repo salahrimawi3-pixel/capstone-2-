@@ -47,7 +47,7 @@ export function PickupMap({ route, mode = 'optimized', focusedId, onSelect }) {
         icon: L.divIcon({ className: 'pickup-pin', html: label, iconSize: [28, 28], iconAnchor: [14, 14] }),
       }).bindTooltip(content).addTo(layer);
     };
-    pin(path[0], 'D', 'Depot');
+    pin(path[0], route.startLabel === 'School' ? 'S' : 'C', route.startLabel || 'Current location');
     order.forEach((stop, i) => {
       const marker = pin(stop, String(i + 1), stop.name || 'Pickup');
       marker.on('click', () => select.current?.(stop.id));

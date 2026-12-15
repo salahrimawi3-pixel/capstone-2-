@@ -29,82 +29,133 @@ const steps = [
 
 export function Landing({ onSignIn }) {
   const scrollToFeatures = () =>
-    document.getElementById('features').scrollIntoView({ behavior: 'smooth' });
+    document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' });
+
+  const scrollToHow = () =>
+    document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth' });
+
   return (
-    <>
-      <header className="nav">
-        <b>▲ SmartRoute · Amman</b>
-        <div className="actions">
-          <Button onClick={scrollToFeatures}>Features</Button>
-          <Button variant="pri" onClick={onSignIn}>
-            Sign in
-          </Button>
-        </div>
+    <div className="landing-page">
+      <header className="landing-nav">
+        <a className="landing-brand" href="#top" aria-label="SmartRoute home">
+          <span className="brand-mark">S</span>
+          <span>SmartRoute <small>AMMAN</small></span>
+        </a>
+        <nav className="landing-links" aria-label="Main navigation">
+          <button type="button" onClick={scrollToFeatures}>Features</button>
+          <button type="button" onClick={scrollToHow}>How it works</button>
+          <Button variant="pri" onClick={onSignIn}>Sign in <span aria-hidden="true">→</span></Button>
+        </nav>
       </header>
-      <main>
-        <section className="hero">
-          <span className="tag sim">Graduation project · Version 1 · one bus</span>
-          <h1>Smart Traffic Aware Route Planner</h1>
-          <p>
-            Optimized school bus routes for Amman with student stops, estimated road distances and
-            traffic-dependent travel times.
-          </p>
-          <div className="actions">
-            <Button variant="pri" onClick={onSignIn}>
-              Get Started
-            </Button>
-            <Button onClick={scrollToFeatures}>Explore Features</Button>
+
+      <main id="top">
+        <section className="landing-hero">
+          <div className="hero-inner">
+            <div className="hero-copy">
+              <div className="hero-eyebrow"><span className="live-dot" /> SCHOOL TRANSPORT, PLANNED SMARTER</div>
+              <h1>Better routes.<br /><span>Smarter school runs.</span></h1>
+              <p className="hero-description">
+                Plan efficient school bus journeys across Amman. Organize student pickup points,
+                optimize stop order, and give drivers a clear route to follow.
+              </p>
+              <div className="hero-actions">
+                <Button variant="pri" onClick={onSignIn}>Get started <span aria-hidden="true">→</span></Button>
+                <button className="text-action" type="button" onClick={scrollToFeatures}>Explore the platform <span aria-hidden="true">↓</span></button>
+              </div>
+              <div className="hero-proof">
+                <span className="proof-icon">⌖</span>
+                <span><b>Designed for Amman</b><small>School transport route planning prototype</small></span>
+              </div>
+            </div>
+
+            <div className="hero-visual">
+              <div className="visual-topline"><span><i /> ROUTE PREVIEW</span><span className="preview-chip">DEMO DATA</span></div>
+              <div className="preview-map-wrap"><RouteMap route={preview} /></div>
+              <div className="preview-summary">
+                <div><small>Estimated distance</small><b>{km(preview.optimized.km)} <em>km</em></b></div>
+                <div><small>Estimated duration</small><b>{mins(preview.optimized.minutes)} <em>min</em></b></div>
+                <div><small>Student stops</small><b>{preview.order.length}</b></div>
+              </div>
+              <p className="preview-note"></p>
+            </div>
           </div>
-          <div className="card preview">
-            <RouteMap route={preview} />
-            <div className="row">
-              <span className="mu">
-                Preview · {km(preview.optimized.km)} km · {mins(preview.optimized.minutes)} min ·{' '}
-                {preview.order.length} stops
-              </span>
-              <span className="tag sim">Simulated traffic, schematic map</span>
+          <div className="hero-bottom-glow" />
+        </section>
+
+        <section className="landing-value-strip" aria-label="Platform highlights">
+          <div><span className="value-symbol">↗</span><b>Optimized stop order</b><small>Plan an efficient sequence</small></div>
+          <div><span className="value-symbol">◷</span><b>Estimated travel times</b><small>Understand trip duration</small></div>
+          <div><span className="value-symbol">◎</span><b>Driver-friendly workflow</b><small>Clear stops and checklists</small></div>
+        </section>
+
+        <section className="landing-section" id="features">
+          <div className="section-heading">
+            <span className="section-kicker">THE PLATFORM</span>
+            <h2>Everything needed for a more organized school run.</h2>
+            <p>One place to manage student locations, plan bus routes, and coordinate each trip.</p>
+          </div>
+          <div className="landing-feature-grid">
+            {features.map(([title, description], i) => (
+              <article className="landing-feature-card" key={title}>
+                <span className="feature-index">0{i + 1}</span>
+                <div className="feature-icon" aria-hidden="true">{['⌁', '◷', '⌖', '♙', '⇄', '▥'][i]}</div>
+                <h3>{title}</h3>
+                <p>{description}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section className="landing-how" id="how-it-works">
+          <div className="how-inner">
+            <div className="section-heading how-heading">
+              <span className="section-kicker">A SIMPLE WORKFLOW</span>
+              <h2>From student list to planned route.</h2>
+              <p>A straightforward process for administrators and bus drivers.</p>
+            </div>
+            <div className="landing-steps">
+              {steps.map((step, i) => (
+                <article className="landing-step" key={step}>
+                  <div className="step-number">0{i + 1}</div>
+                  <div className="step-line" />
+                  <h3>{['Add student locations', 'Choose the bus and students', 'Generate the optimized route', 'Follow stops and update progress'][i]}</h3>
+                  <p>{step}</p>
+                </article>
+              ))}
             </div>
           </div>
         </section>
-        <section className="sec" id="features">
-          <h2>Features</h2>
-          <div className="grid g3">
-            {features.map(([title, description]) => (
-              <article className="card" key={title}>
-                <h3>{title}</h3>
-                <p className="mu">{description}</p>
-              </article>
+
+        <section className="landing-targets">
+          <div className="targets-copy">
+            <span className="section-kicker">PROJECT EVALUATION</span>
+            <h2>Built with measurable goals in mind.</h2>
+            <p>These are proposed evaluation targets for the capstone prototype, not verified production results.</p>
+          </div>
+          <div className="target-grid">
+            {[
+              ['10%+', 'Shorter route distance'],
+              ['10%+', 'Shorter completion time'],
+              ['80%+', 'ETA accuracy'],
+              ['10%+', 'Lower fuel use'],
+            ].map(([value, label]) => (
+              <div className="target-item" key={label}><b>{value}</b><span>{label}</span></div>
             ))}
           </div>
         </section>
-        <section className="sec">
-          <h2>How it works</h2>
-          <div className="grid g4">
-            {steps.map((step, i) => (
-              <article className="card" key={step}>
-                <div className="num">{i + 1}</div>
-                <p>{step}</p>
-              </article>
-            ))}
-          </div>
-        </section>
-        <section className="sec">
-          <h2>Project targets</h2>
-          <p className="mu">Proposed targets for project evaluation.</p>
-          <Metrics
-            items={[
-              ['Shorter route distance', '≥10%'],
-              ['Shorter completion time', '≥10%'],
-              ['ETA accuracy', '≥80%'],
-              ['Lower fuel use', '≥10%'],
-            ]}
-          />
+
+        <section className="landing-cta">
+          <div><span className="section-kicker">READY TO EXPLORE?</span><h2>See how SmartRoute works.</h2><p>Sign in to explore the administrator and driver experience.</p></div>
+          <Button variant="pri" onClick={onSignIn}>Open SmartRoute <span aria-hidden="true">→</span></Button>
         </section>
       </main>
-      <footer className="nav">
-        Smart Traffic Aware Route Planner · Amman, Jordan · Version 1 prototype
+
+      <footer className="landing-footer">
+        <a className="landing-brand footer-brand" href="#top"><span className="brand-mark">S</span><span>SmartRoute <small>AMMAN</small></span></a>
+        <span>Smart Traffic Aware Route Planner · Amman, Jordan</span>
+        <span className="footer-version">HTU</span>
       </footer>
-    </>
+    </div>
   );
 }
 

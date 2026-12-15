@@ -43,7 +43,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           start: 'Trip started',
           pickup: 'Marked as picked up',
           finish: 'Trip finished',
-          reset: 'Demo trip reset',
+          reset: 'Trip reset. All students are waiting again.',
+          reroute: 'Route regenerated for the remaining students.',
         }[action],
       );
     } catch (failure) {
@@ -112,6 +113,13 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             <DirectionsLink destination={next ?? route.path.at(-1)} />
           </div>
         )}
+        {status === 'active' && !isDemo && (
+          <p>
+            <Button className="full" disabled={busy} onClick={() => update('reroute')}>
+              Regenerate route for remaining students
+            </Button>
+          </p>
+        )}
         {status === 'active' && (
           <p>
             <Button
@@ -127,10 +135,10 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             </Button>
           </p>
         )}
-        {status === 'done' && isDemo && (
+        {status === 'done' && (
           <p>
             <Button className="full" disabled={busy} onClick={() => update('reset')}>
-              Reset demo
+              Start new trip
             </Button>
           </p>
         )}

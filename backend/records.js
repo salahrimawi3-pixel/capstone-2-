@@ -55,11 +55,13 @@ export async function students(db) {
 }
 
 export async function drivers(db) {
-  const rows = await db.rows(`SELECT u.USER_ID, u.NAME,
+  const rows = await db.rows(`SELECT u.USER_ID, u.NAME, u.HOME_LATITUDE, u.HOME_LONGITUDE,
     (SELECT MIN(p.PHONE_NUMBER) FROM USER_PHONES p WHERE p.USER_ID = u.USER_ID) AS PHONE,
     (SELECT MIN(b.BUS_ID) FROM BUSES b WHERE b.DRIVER_ID = u.USER_ID AND b.IS_ACTIVE = 1) AS BUS_ID
     FROM USERS u WHERE u.USER_ROLE = 'driver' AND u.IS_ACTIVE = 1 ORDER BY u.USER_ID`);
   return rows.map(row => ({ id: String(row.USER_ID), name: row.NAME, phone: row.PHONE ?? '',
+    home: Number.isFinite(row.HOME_LATITUDE) && Number.isFinite(row.HOME_LONGITUDE)
+      ? { n: 'Driver home', lat: row.HOME_LATITUDE, lng: row.HOME_LONGITUDE } : null,
     bus: row.BUS_ID == null ? '' : String(row.BUS_ID) }));
 }
 

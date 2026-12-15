@@ -163,17 +163,26 @@ const demo = {
       if (action === 'start' && trip.status === 'idle') {
         const route = dashboard('driver', data).trip.route;
         if (!route.order.length) throw new Error('There are no pickup stops for this trip.');
-        data.trip = { status: 'active', pickedUpIds: [], route };
+        data.trip = { status: 'active', pickedUpIds: [], stops: route.order.map(student => ({ ...student, status: 'PENDING' })), originalRoute: route, route };
       } else if (
-        action === 'pickup' &&
+        (action === 'pickup' || action === 'absent') &&
         trip.status === 'active' &&
         trip.route.order.some(({ id }) => id === studentId)
       ) {
-        trip.pickedUpIds = [...new Set([...trip.pickedUpIds, studentId])];
+        trip.stops ??= trip.route.order.map(student => ({ ...student, status: 'PENDING' }));
+        const stop = trip.stops.find(({ id }) => id === studentId);
+        if (!stop || stop.status !== 'PENDING') throw new Error('This student stop is already completed.');
+        stop.status = action === 'pickup' ? 'PICKED_UP' : 'ABSENT';
+        if (action === 'pickup') trip.pickedUpIds = [...new Set([...trip.pickedUpIds, studentId])];
+        trip.absentIds = [...new Set([...(trip.absentIds || []), ...(action === 'absent' ? [studentId] : [])])];
+        const remaining = trip.stops.filter(({ status }) => status === 'PENDING');
+        const rerouted = optimize(remaining, 0.6);
+        trip.route = { ...trip.route, ...rerouted, version: (trip.route.version || 1) + 1,
+          startLabel: 'Current location', endsAtSchool: true };
       } else if (action === 'finish' && trip.status === 'active') {
         trip.status = 'done';
       } else if (action === 'reset' && trip.status === 'done') {
-        data.trip = { status: 'idle', pickedUpIds: [], route: trip.route };
+        data.trip = { status: 'idle', pickedUpIds: [], stops: undefined, route: trip.originalRoute ?? trip.route };
       } else {
         throw new Error('This action is unavailable for the current trip.');
       }

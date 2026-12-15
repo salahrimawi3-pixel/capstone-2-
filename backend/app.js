@@ -122,7 +122,7 @@ export function createApp(db, config) {
   }));
   api.patch('/driver/trip', driver, async (req, res) => {
     const result = await db.run(async tx => {
-      await updateTrip(tx, req.actor, req.body);
+      await updateTrip(tx, req.actor, req.body, buildRoute, config.googleKey);
       return dashboard(tx, req.actor, undefined, identifier(req.body.tripId));
     });
     res.json({ ...result, today: ammanDay() });

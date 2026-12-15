@@ -87,7 +87,7 @@ function GoogleRouteMap({ route, focusedId }) {
       const bounds = new LatLngBounds();
       geometry.forEach((position) => bounds.extend(position));
       const stops = [
-        { position: path[0], label: 'D', title: 'Depot', color: '#475569' },
+        { position: path[0], label: route.startLabel === 'School' ? 'S' : 'C', title: route.startLabel || 'Current location', color: '#475569' },
         ...order.map((stop, index) => ({
           position: stop,
           label: String(index + 1),
@@ -157,8 +157,8 @@ function GoogleRouteMap({ route, focusedId }) {
         {status === 'loading'
           ? 'Loading Google Maps…'
           : encodedPolyline
-            ? 'Road route · D: Depot · S: School'
-            : 'Pickup locations connected in order · D: Depot · S: School'}
+            ? 'Road route · C: Current location · S: School'
+            : 'Pickup locations connected in order · C: Current location · S: School'}
       </p>
     </>
   );
