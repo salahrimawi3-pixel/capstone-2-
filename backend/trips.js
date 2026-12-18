@@ -209,11 +209,11 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
   expect(row, 'Assigned trip not found.', 404);
   if (action === 'start') {
     expect(row.STATUS === 'PLANNED' && row.DAY === ammanDay(), 'Only a planned trip scheduled for today can start.', 409);
-    await db.execute("UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = SYSTIMESTAMP WHERE TRIP_ID = :id", { id });
+    await db.execute("UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = LOCALTIMESTAMP WHERE TRIP_ID = :id", { id });
   } else if (action === 'pickup') {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip first.', 409);
     const student = identifier(body.studentId);
-    const result = await db.execute(`UPDATE TRIP_STOPS SET STATUS = 'PICKED_UP', ACTUAL_TIME = COALESCE(ACTUAL_TIME, SYSTIMESTAMP)
+    const result = await db.execute(`UPDATE TRIP_STOPS SET STATUS = 'PICKED_UP', ACTUAL_TIME = COALESCE(ACTUAL_TIME, LOCALTIMESTAMP)
       WHERE TRIP_ID = :id AND STUDENT_ID = :student AND STATUS IN ('PENDING', 'PICKED_UP')`, { id, student });
     expect(result.rowsAffected, 'Pickup is unavailable.', 409);
     await regenerateRemainingRoute(db, id, buildRoute, googleKey);
@@ -224,7 +224,7 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     expect(row.STATUS === 'IN_PROGRESS', 'Only an active trip can finish.', 409);
     await db.execute("UPDATE TRIP_STOPS SET STATUS = CASE STATUS WHEN 'PICKED_UP' THEN 'DROPPED' ELSE 'ABSENT' END WHERE TRIP_ID = :id AND STATUS IN ('PENDING', 'PICKED_UP')", { id });
     await db.execute("UPDATE BUS_ROUTES SET STATUS = 'COMPLETED' WHERE TRIP_ID = :id AND STATUS = 'ACTIVE'", { id });
-    await db.execute("UPDATE TRIPS SET STATUS = 'COMPLETED', FINISHED_AT = SYSTIMESTAMP WHERE TRIP_ID = :id", { id });
+    await db.execute("UPDATE TRIPS SET STATUS = 'COMPLETED', FINISHED_AT = LOCALTIMESTAMP WHERE TRIP_ID = :id", { id });
   } else if (action === 'reset') {
     expect(row.STATUS === 'COMPLETED' || row.STATUS === 'CANCELLED', 'Finish the current trip before starting a new one.', 409);
     const today = ammanDay();

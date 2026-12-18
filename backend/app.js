@@ -14,24 +14,44 @@ export function createApp(db, config) {
   const plans = new Map();
   const planLifetime = 20 * 60 * 1000;
   app.disable('x-powered-by');
+  if (config.trustProxy) app.set('trust proxy', 1);
+  const cookieOptions = {
+    httpOnly: true,
+    sameSite: config.secureCookie ? 'none' : 'lax',
+    secure: config.secureCookie,
+    path: '/',
+  };
   const api = express.Router();
   app.use('/api', api);
   api.use(express.json({ limit: '32kb' }));
   api.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const origin = req.get('Origin');
-    if (origin && !['GET', 'HEAD'].includes(req.method) &&
-        !config.allowedOrigins.includes(origin) && origin !== req.protocol + '://' + req.get('Host')) {
+    res.vary('Origin');
+    const allowed = origin && (config.allowedOrigins.includes(origin) ||
+      origin === req.protocol + '://' + req.get('Host'));
+    if (origin && !allowed) {
+      return next(Object.assign(new Error('Request origin is not allowed.'), { status: 403 }));
+    }
+    if (allowed) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Access-Control-Allow-Credentials', 'true');
+      res.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PATCH, DELETE, OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    // Reject browser writes that come from an unverified cross-site origin.
+    if (!['GET', 'HEAD'].includes(req.method) && !origin && req.get('Sec-Fetch-Site') === 'cross-site') {
       return next(Object.assign(new Error('Request origin is not allowed.'), { status: 403 }));
     }
     next();
   });
   api.use(session({
     name: 'smartroute.sid', secret: config.secret, resave: false, saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: 'lax', maxAge: 8 * 60 * 60 * 1000, secure: config.secureCookie },
+    cookie: { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 },
   }));
   api.get('/health', async (_req, res) => {
-    await db.run(tx => tx.rows('SELECT 1 AS READY FROM DUAL'));
+    await db.run(tx => tx.rows('SELECT 1 AS READY'));
     res.json({ status: 'ok', routing: config.googleKey ? 'google' : 'estimate' });
   });
   api.post('/auth/login', async (req, res) => {
@@ -49,7 +69,7 @@ export function createApp(db, config) {
   api.post('/auth/logout', async (req, res) => {
     plans.delete(req.sessionID);
     await sessionCall(req, 'destroy');
-    res.clearCookie('smartroute.sid').status(204).end();
+    res.clearCookie('smartroute.sid', cookieOptions).status(204).end();
   });
   api.use((req, _res, next) => {
     expect(req.session.actor, 'Sign in first.', 401);
@@ -129,16 +149,12 @@ export function createApp(db, config) {
   });
   api.use((_req, res) => res.status(404).json({ message: 'API endpoint not found.' }));
   api.use((error, _req, res, _next) => {
-    if (error.errorNum === 1) return res.status(409).json({ message: 'A record with those details already exists.' });
+    if (error.code === '23505') return res.status(409).json({ message: 'A record with those details already exists.' });
     const status = error.status ?? 500;
-if (status >= 500) {
-  console.error('========== SMARTROUTE ERROR ==========');
-  console.error('Code:', error.code);
-  console.error('Message:', error.message);
-  console.error('Oracle Error Number:', error.errorNum);
-  console.error('Stack:', error.stack);
-  console.error('======================================');
-}  res.status(status).json({ message: status === 500 ? 'Database request failed. Check the backend console.' : error.message });
+    if (status >= 500) {
+      console.error('SmartRoute API error:', error.code || error.name, error.message);
+    }
+    res.status(status).json({ message: status === 500 ? 'Database request failed. Check the backend console.' : error.message });
   });
   return app;
 }

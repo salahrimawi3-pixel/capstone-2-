@@ -32,7 +32,7 @@ export async function parents(db) {
 export async function buses(db, filter = null) {
   const rows = await db.rows(`SELECT b.*, s.NAME AS SCHOOL_NAME, s.LATITUDE, s.LONGITUDE
     FROM BUSES b JOIN SCHOOLS s ON s.SCHOOL_ID = b.SCHOOL_ID
-    WHERE b.IS_ACTIVE = 1 AND (:id IS NULL OR b.BUS_ID = :id) ORDER BY b.BUS_ID`, { id: filter });
+    WHERE b.IS_ACTIVE = 1 AND (:id::integer IS NULL OR b.BUS_ID = :id) ORDER BY b.BUS_ID`, { id: filter });
   return rows.map(row => ({
     id: String(row.BUS_ID), plate: row.PLATE_NUMBER, cap: row.CAPACITY ?? 30,
     driverId: row.DRIVER_ID, schoolId: row.SCHOOL_ID,
