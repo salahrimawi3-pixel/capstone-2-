@@ -69,7 +69,7 @@ export function Landing({ onSignIn }) {
             </div>
 
             <div className="hero-visual">
-              <div className="visual-topline"><span><i /> ROUTE PREVIEW</span><span className="preview-chip">DEMO DATA</span></div>
+              <div className="visual-topline"><span><i /> ROUTE PREVIEW</span><span className="preview-chip"></span></div>
               <div className="preview-map-wrap"><RouteMap route={preview} /></div>
               <div className="preview-summary">
                 <div><small>Estimated distance</small><b>{km(preview.optimized.km)} <em>km</em></b></div>
@@ -134,10 +134,10 @@ export function Landing({ onSignIn }) {
           </div>
           <div className="target-grid">
             {[
-              ['10%+', 'Shorter route distance'],
-              ['10%+', 'Shorter completion time'],
-              ['80%+', 'ETA accuracy'],
-              ['10%+', 'Lower fuel use'],
+              ['', 'Shorter route distance'],
+              ['', 'Shorter completion time'],
+              ['', 'ETA accuracy'],
+              ['', 'Lower fuel use'],
             ].map(([value, label]) => (
               <div className="target-item" key={label}><b>{value}</b><span>{label}</span></div>
             ))}
