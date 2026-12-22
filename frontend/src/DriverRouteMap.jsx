@@ -57,7 +57,12 @@ function point({ lat, lng }) {
 function GoogleRouteMap({ route, focusedId }) {
   const host = useRef(null);
   const mapRef = useRef(null);
+  const lineRef = useRef(null);
+  const routeVisibleRef = useRef(true);
   const [status, setStatus] = useState(authFailed ? 'failed' : 'loading');
+  const [showTraffic, setShowTraffic] = useState(true);
+  const [showRoute, setShowRoute] = useState(true);
+  const [trafficError, setTrafficError] = useState(false);
   const { path, encodedPolyline } = route;
   const order = route.remainingOrder ?? route.order;
   const startLabel = route.startLabel || 'Route start';
@@ -118,7 +123,9 @@ function GoogleRouteMap({ route, focusedId }) {
         strokeColor: '#2563eb',
         strokeOpacity: encodedPolyline ? 0.9 : 0.45,
         strokeWeight: encodedPolyline ? 5 : 3,
+        visible: routeVisibleRef.current,
       });
+      lineRef.current = line;
       if (focusedId) {
         const focused = order.find(stop => stop.id === focusedId);
         if (focused) {
@@ -137,8 +144,34 @@ function GoogleRouteMap({ route, focusedId }) {
         marker.map = null;
       });
       line?.setMap(null);
+      if (lineRef.current === line) lineRef.current = null;
     };
   }, [path, order, encodedPolyline, focusedId, startLabel, startMarker]);
+
+  // Google refreshes the traffic overlay without requesting a new optimized route.
+  useEffect(() => {
+    if (status !== 'ready' || !showTraffic) return;
+    let active = true;
+    let trafficLayer;
+    loadLibraries().then(([{ TrafficLayer }]) => {
+      if (!active || authFailed || !mapRef.current) return;
+      trafficLayer = new TrafficLayer({ autoRefresh: true });
+      trafficLayer.setMap(mapRef.current);
+    }).catch(() => {
+      if (active) setTrafficError(true);
+    });
+    return () => {
+      active = false;
+      trafficLayer?.setMap(null);
+    };
+  }, [status, showTraffic]);
+
+  function toggleRoute(event) {
+    const visible = event.target.checked;
+    routeVisibleRef.current = visible;
+    setShowRoute(visible);
+    lineRef.current?.setVisible(visible);
+  }
 
   if (status === 'failed')
     return (
@@ -150,6 +183,21 @@ function GoogleRouteMap({ route, focusedId }) {
 
   return (
     <>
+      {status === 'ready' && (
+        <div className="row" style={{ justifyContent: 'flex-start', marginBottom: 8, gap: 16 }}>
+          <label className="check">
+            <input type="checkbox" checked={showTraffic} onChange={(event) => {
+              setTrafficError(false);
+              setShowTraffic(event.target.checked);
+            }} />
+            Live traffic
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={showRoute} onChange={toggleRoute} />
+            Show route
+          </label>
+        </div>
+      )}
       <div
         className="driver-google-map"
         ref={host}
@@ -163,6 +211,27 @@ function GoogleRouteMap({ route, focusedId }) {
             ? `Road route · ${startMarker}: ${startLabel} · S: School`
             : `Pickup locations connected in order · ${startMarker}: ${startLabel} · S: School`}
       </p>
+      {status === 'ready' && showTraffic && (
+        trafficError ? <p className="mu map-legend" role="status">Traffic layer is unavailable. Turn it off and on to retry.</p> : (
+          <div className="mu map-legend" aria-label="Traffic color legend">
+            <div className="row" style={{ justifyContent: 'flex-start', gap: '6px 14px' }}>
+              {[
+                ['#34a853', 'No delays'],
+                ['#f9ab00', 'Moderate traffic'],
+                ['#ea4335', 'Slow traffic'],
+                ['#a50e0e', 'Heavy delays'],
+                ['#2563eb', 'Bus route'],
+              ].map(([color, label]) => (
+                <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span aria-hidden="true" style={{ width: 16, height: 4, borderRadius: 3, background: color }} />
+                  {label}
+                </span>
+              ))}
+            </div>
+            <p>Google traffic updates automatically where data is available. Hide the blue route to see the road colors beneath it.</p>
+          </div>
+        )
+      )}
     </>
   );
 }
