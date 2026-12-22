@@ -1,8 +1,12 @@
-const googleBase = 'https://routes.googleapis.com/directions/v2:';
+const googleBase = 'https://routes.googleapis.com/';
 const waypoint = ({ lat, lng }) => ({ location: { latLng: { latitude: lat, longitude: lng } } });
 
 async function google(method, body, fields, key) {
-  const response = await fetch(googleBase + method, {
+const endpoint = method === 'computeRouteMatrix'
+  ? 'distanceMatrix/v2:'
+  : 'directions/v2:';
+
+const response = await fetch(googleBase + endpoint + method, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': fields },
     body: JSON.stringify(body),
