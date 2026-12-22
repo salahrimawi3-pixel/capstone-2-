@@ -3,6 +3,39 @@ import { buses, drivers, expect, first, identifier, parents, schools, students }
 const status = { PLANNED: 'idle', IN_PROGRESS: 'active', COMPLETED: 'done' };
 const minutes = seconds => (seconds ?? 0) / 60;
 const km = meters => (meters ?? 0) / 1000;
+const validPoint = point => Number.isFinite(point?.lat) && Number.isFinite(point?.lng) &&
+  point.lat >= 29 && point.lat <= 33.5 && point.lng >= 34.8 && point.lng <= 39.4;
+const startLabels = {
+  gps: 'Driver device location (at calculation)',
+  pickup: 'Last confirmed pickup (estimated)',
+  school: 'School (assumed start)',
+  legacy: 'School (previous route; regenerate for current location)',
+};
+
+// Accept only a recent, sufficiently accurate location reported by the driver.
+export function validDriverLocation(location, now = Date.now()) {
+  return validPoint(location) && Number.isFinite(location.accuracy) &&
+    location.accuracy >= 0 && location.accuracy <= 200 &&
+    Number.isFinite(location.timestamp) &&
+    location.timestamp <= now + 15000 && now - location.timestamp <= 120000;
+}
+
+async function routeStart(db, tripId, school, location, pickedStudentId) {
+  if (validDriverLocation(location)) {
+    return { point: { lat: location.lat, lng: location.lng }, source: 'gps' };
+  }
+  // At a confirmed pickup we know where the student was collected. On a manual
+  // refresh, use the latest confirmed pickup if there is no valid GPS fix.
+  const last = pickedStudentId != null
+    ? await first(db, `SELECT LATITUDE, LONGITUDE FROM TRIP_STOPS
+        WHERE TRIP_ID = :trip AND STUDENT_ID = :student AND STATUS = 'PICKED_UP'`,
+        { trip: tripId, student: pickedStudentId })
+    : await first(db, `SELECT LATITUDE, LONGITUDE FROM TRIP_STOPS
+        WHERE TRIP_ID = :trip AND STATUS = 'PICKED_UP'
+        ORDER BY ACTUAL_TIME DESC NULLS LAST, STOP_ORDER DESC FETCH FIRST 1 ROW ONLY`, { trip: tripId });
+  const point = last && { lat: last.LATITUDE, lng: last.LONGITUDE };
+  return validPoint(point) ? { point, source: 'pickup' } : { point: school, source: 'school' };
+}
 export const ammanDay = () => new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Amman', year: 'numeric', month: '2-digit', day: '2-digit',
 }).format();
@@ -21,7 +54,7 @@ export async function findTrip(db, scope, id) {
 
 async function loadTrip(db, trip, bus) {
   if (!trip || !bus) return null;
-  const routeRow = await first(db, `SELECT ROUTE_ID, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE
+  const routeRow = await first(db, `SELECT ROUTE_ID, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE, START_LATITUDE, START_LONGITUDE, START_SOURCE
     FROM BUS_ROUTES WHERE TRIP_ID = :id AND VERSION = :version`,
   { id: trip.TRIP_ID, version: trip.CURRENT_ROUTE_VERSION });
   if (!routeRow) return null;
@@ -34,6 +67,10 @@ async function loadTrip(db, trip, bus) {
     lat: row.LATITUDE, lng: row.LONGITUDE });
   const order = stops.map(point);
   const manualOrder = [...stops].sort((a, b) => (a.BASELINE_ORDER ?? a.STOP_ORDER) - (b.BASELINE_ORDER ?? b.STOP_ORDER)).map(point);
+  const storedStart = { lat: routeRow.START_LATITUDE, lng: routeRow.START_LONGITUDE };
+  const hasStart = validPoint(storedStart);
+  const start = hasStart ? storedStart : bus.school;
+  const startSource = hasStart && startLabels[routeRow.START_SOURCE] ? routeRow.START_SOURCE : 'legacy';
   const pathFor = ordered => [bus.school, ...ordered, bus.school];
   const distance = km(routeRow.TOTAL_DISTANCE_M);
   const duration = minutes(routeRow.TOTAL_DURATION_S);
@@ -41,7 +78,9 @@ async function loadTrip(db, trip, bus) {
   const remainingOrder = stops.filter(row => row.STATUS === 'PENDING').map(point);
   const route = {
     id: String(routeRow.ROUTE_ID), version: trip.CURRENT_ROUTE_VERSION, order,
-    path: pathFor(remainingOrder), school: bus.school, matrixSource: routeRow.MATRIX_SOURCE, encodedPolyline: routeRow.POLYLINE,
+    remainingOrder, path: [start, ...remainingOrder, bus.school], school: bus.school,
+    startSource, startLabel: startLabels[startSource],
+    matrixSource: routeRow.MATRIX_SOURCE, encodedPolyline: routeRow.POLYLINE,
     optimized: { km: distance, minutes: duration, fuel: distance * 0.28, arrivalMinutes, segments: [] },
     manual: { km: km(trip.BASELINE_DISTANCE_M), minutes: minutes(trip.BASELINE_DURATION_S),
       order: manualOrder, path: pathFor(manualOrder) },
@@ -86,6 +125,10 @@ export async function dashboard(db, actor, childId, selectedTrip) {
     trip.route.order = trip.route.order.filter(stop => stop.id === child.id);
     trip.route.path = [bus.school, ...trip.route.order, bus.school];
     trip.route.optimized.arrivalMinutes = [trip.route.optimized.arrivalMinutes[pickupIndex] ?? null];
+    // Never include the driver's precise location or other children's stops in a parent response.
+    delete trip.route.remainingOrder;
+    delete trip.route.startSource;
+    delete trip.route.startLabel;
     delete trip.route.manual;
     delete trip.route.encodedPolyline;
     trip.pickedUpIds = trip.pickedUpIds.filter(id => id === child.id);
@@ -140,10 +183,12 @@ export async function savePlan(db, plan) {
     await db.execute('DELETE FROM TRIP_STOPS WHERE TRIP_ID = :trip', { trip });
   }
   const routeId = await db.insert(`INSERT INTO BUS_ROUTES
-    (TRIP_ID, VERSION, REASON, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, PLAN_KEY, MATRIX_SOURCE)
-    VALUES (:trip, :version, :reason, :meters, :seconds, :polyline, :key, :source)`,
+    (TRIP_ID, VERSION, REASON, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, PLAN_KEY, MATRIX_SOURCE,
+     START_LATITUDE, START_LONGITUDE, START_SOURCE)
+    VALUES (:trip, :version, :reason, :meters, :seconds, :polyline, :key, :source, :startLat, :startLng, 'school')`,
   { trip, version, key: plan.id, reason: existing ? 'ADMIN' : 'INITIAL', meters: Math.round(route.optimized.km * 1000),
-    seconds: Math.round(route.optimized.minutes * 60), polyline: route.encodedPolyline ?? null, source: route.matrixSource }, 'ROUTE_ID');
+    seconds: Math.round(route.optimized.minutes * 60), polyline: route.encodedPolyline ?? null, source: route.matrixSource,
+    startLat: bus.school.lat, startLng: bus.school.lng }, 'ROUTE_ID');
   const baselineOrder = new Map(route.manual.order.map((stop, i) => [stop.id, i + 1]));
   for (const [i, stop] of route.order.entries()) {
     const student = Number(stop.id);
@@ -159,7 +204,7 @@ export async function savePlan(db, plan) {
   return trip;
 }
 
-async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey) {
+async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, location, pickedStudentId) {
   const trip = await first(db, `SELECT BUS_ID, CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id FOR UPDATE`, { id: tripId });
   const bus = (await buses(db, trip.BUS_ID))[0];
   expect(bus?.school, 'The bus school location is missing.', 409);
@@ -175,20 +220,25 @@ async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey) {
   expect(stops.every(stop => Number.isFinite(stop.lat) && Number.isFinite(stop.lng) &&
     stop.lat >= 29 && stop.lat <= 33.5 && stop.lng >= 34.8 && stop.lng <= 39.4),
     'A remaining student location is outside Jordan. Correct the latitude and longitude before regenerating.', 409);
-  const route = await buildRoute(bus.school, bus.school, stops, googleKey);
-  for (const stop of stops) {
-    await db.execute(`UPDATE TRIP_STOPS SET LATITUDE = :lat, LONGITUDE = :lng, ADDRESS = :area
+  const { point: start, source: startSource } = await routeStart(db, tripId, bus.school, location, pickedStudentId);
+  const route = await buildRoute(start, bus.school, stops, googleKey);
+  // All offsets now refer to the new route origin. Clear obsolete pickup ETAs.
+  await db.execute("UPDATE TRIP_STOPS SET ETA_OFFSET_SECONDS = NULL WHERE TRIP_ID = :trip AND STATUS <> 'PENDING'", { trip: tripId });
+  for (const [index, stop] of route.order.entries()) {
+    await db.execute(`UPDATE TRIP_STOPS SET LATITUDE = :lat, LONGITUDE = :lng, ADDRESS = :area, ETA_OFFSET_SECONDS = :eta
       WHERE TRIP_ID = :trip AND STUDENT_ID = :student AND STATUS = 'PENDING'`,
-    { lat: stop.lat, lng: stop.lng, area: stop.area, trip: tripId, student: Number(stop.id) });
+    { lat: stop.lat, lng: stop.lng, area: stop.area, trip: tripId, student: Number(stop.id),
+      eta: Math.round(route.optimized.arrivalMinutes[index] * 60) });
   }
   const version = Number(trip.CURRENT_ROUTE_VERSION) + 1;
   await db.execute("UPDATE BUS_ROUTES SET STATUS = 'REPLACED' WHERE TRIP_ID = :id AND STATUS = 'ACTIVE'", { id: tripId });
   const routeId = await db.insert(`INSERT INTO BUS_ROUTES
-    (TRIP_ID, VERSION, REASON, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE)
-    VALUES (:trip, :version, 'OFF_ROUTE', :meters, :seconds, :polyline, :source)`,
+    (TRIP_ID, VERSION, REASON, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE,
+     START_LATITUDE, START_LONGITUDE, START_SOURCE)
+    VALUES (:trip, :version, 'OFF_ROUTE', :meters, :seconds, :polyline, :source, :startLat, :startLng, :startSource)`,
   { trip: tripId, version, meters: Math.round(route.optimized.km * 1000),
     seconds: Math.round(route.optimized.minutes * 60), polyline: route.encodedPolyline ?? null,
-    source: route.matrixSource }, 'ROUTE_ID');
+    source: route.matrixSource, startLat: start.lat, startLng: start.lng, startSource }, 'ROUTE_ID');
   for (const [index, stop] of route.order.entries()) {
     await db.execute('INSERT INTO BUS_ROUTE_STOPS (ROUTE_ID, STOP_POSITION, STUDENT_ID) VALUES (:route, :position, :student)',
       { route: routeId, position: index + 1, student: Number(stop.id) });
@@ -210,16 +260,19 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
   if (action === 'start') {
     expect(row.STATUS === 'PLANNED' && row.DAY === ammanDay(), 'Only a planned trip scheduled for today can start.', 409);
     await db.execute("UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = LOCALTIMESTAMP WHERE TRIP_ID = :id", { id });
+    await regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
   } else if (action === 'pickup') {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip first.', 409);
     const student = identifier(body.studentId);
-    const result = await db.execute(`UPDATE TRIP_STOPS SET STATUS = 'PICKED_UP', ACTUAL_TIME = COALESCE(ACTUAL_TIME, LOCALTIMESTAMP)
-      WHERE TRIP_ID = :id AND STUDENT_ID = :student AND STATUS IN ('PENDING', 'PICKED_UP')`, { id, student });
-    expect(result.rowsAffected, 'Pickup is unavailable.', 409);
-    await regenerateRemainingRoute(db, id, buildRoute, googleKey);
+    const stop = await first(db, 'SELECT STATUS FROM TRIP_STOPS WHERE TRIP_ID = :id AND STUDENT_ID = :student', { id, student });
+    expect(stop && ['PENDING', 'PICKED_UP'].includes(stop.STATUS), 'Pickup is unavailable.', 409);
+    if (stop.STATUS === 'PICKED_UP') return; // Avoid duplicate API charges on retries.
+    await db.execute(`UPDATE TRIP_STOPS SET STATUS = 'PICKED_UP', ACTUAL_TIME = LOCALTIMESTAMP
+      WHERE TRIP_ID = :id AND STUDENT_ID = :student AND STATUS = 'PENDING'`, { id, student });
+    await regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location, student);
   } else if (action === 'reroute') {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip before regenerating its route.', 409);
-    await regenerateRemainingRoute(db, id, buildRoute, googleKey);
+    await regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
   } else if (action === 'finish') {
     expect(row.STATUS === 'IN_PROGRESS', 'Only an active trip can finish.', 409);
     await db.execute("UPDATE TRIP_STOPS SET STATUS = CASE STATUS WHEN 'PICKED_UP' THEN 'DROPPED' ELSE 'ABSENT' END WHERE TRIP_ID = :id AND STATUS IN ('PENDING', 'PICKED_UP')", { id });

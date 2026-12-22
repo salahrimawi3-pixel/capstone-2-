@@ -4,6 +4,7 @@ import { DEPOT, SCHOOL } from './data.js';
 const roads = Array.from({ length: 7 }, (_, index) => index + 1);
 
 function trafficColor(factor) {
+  if (!Number.isFinite(factor)) return 'var(--blue)';
   if (factor < 1.3) return 'var(--ok)';
   return factor < 1.7 ? 'var(--warn)' : 'var(--bad)';
 }
@@ -64,7 +65,7 @@ export function RouteMap({ route, students = [], hideStudentNames = false }) {
           ))}
       <rect x={x(depot) - 7} y={y(depot) - 7} width="14" height="14" fill="#64708a" />
       <text x={x(depot) + 11} y={y(depot) + 4} fontSize="11" fill="var(--tx)">
-        Depot
+        {route?.startLabel ?? 'Depot'}
       </text>
       {route?.endsAtSchool !== false && <>
       <circle cx={x(school)} cy={y(school)} r="11" fill="var(--navy)" stroke="#fff" strokeWidth="2" />

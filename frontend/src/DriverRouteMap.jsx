@@ -58,7 +58,10 @@ function GoogleRouteMap({ route, focusedId }) {
   const host = useRef(null);
   const mapRef = useRef(null);
   const [status, setStatus] = useState(authFailed ? 'failed' : 'loading');
-  const { path, order, encodedPolyline } = route;
+  const { path, encodedPolyline } = route;
+  const order = route.remainingOrder ?? route.order;
+  const startLabel = route.startLabel || 'Route start';
+  const startMarker = route.startSource === 'gps' ? 'C' : route.startSource === 'pickup' ? 'P' : 'S';
 
   useEffect(() => {
     if (authFailed || !host.current) return;
@@ -87,7 +90,7 @@ function GoogleRouteMap({ route, focusedId }) {
       const bounds = new LatLngBounds();
       geometry.forEach((position) => bounds.extend(position));
       const stops = [
-        { position: path[0], label: route.startLabel === 'School' ? 'S' : 'C', title: route.startLabel || 'Current location', color: '#475569' },
+        { position: path[0], label: startMarker, title: startLabel, color: '#475569' },
         ...order.map((stop, index) => ({
           position: stop,
           label: String(index + 1),
@@ -135,12 +138,12 @@ function GoogleRouteMap({ route, focusedId }) {
       });
       line?.setMap(null);
     };
-  }, [path, order, encodedPolyline, focusedId]);
+  }, [path, order, encodedPolyline, focusedId, startLabel, startMarker]);
 
   if (status === 'failed')
     return (
       <>
-        <RouteMap route={route} />
+        <RouteMap route={{ ...route, order }} />
         <p className="mu map-legend">Google Maps is unavailable. Showing the schematic route.</p>
       </>
     );
@@ -157,8 +160,8 @@ function GoogleRouteMap({ route, focusedId }) {
         {status === 'loading'
           ? 'Loading Google Maps…'
           : encodedPolyline
-            ? 'Road route · C: Current location · S: School'
-            : 'Pickup locations connected in order · C: Current location · S: School'}
+            ? `Road route · ${startMarker}: ${startLabel} · S: School`
+            : `Pickup locations connected in order · ${startMarker}: ${startLabel} · S: School`}
       </p>
     </>
   );
@@ -166,10 +169,11 @@ function GoogleRouteMap({ route, focusedId }) {
 
 export function DriverRouteMap({ route, focusedId, onSelect }) {
   if (apiKey && route.endsAtSchool !== false) return <GoogleRouteMap route={route} focusedId={focusedId} />;
-  if (route.path?.length > 1) return <PickupMap route={route} focusedId={focusedId} onSelect={onSelect} />;
+  const visibleRoute = route.remainingOrder ? { ...route, order: route.remainingOrder } : route;
+  if (route.path?.length > 1) return <PickupMap route={visibleRoute} focusedId={focusedId} onSelect={onSelect} />;
   return (
     <>
-      <RouteMap route={route} />
+      <RouteMap route={visibleRoute} />
       <p className="mu map-legend">
         Schematic route · The embedded Google map needs a configured API key.
       </p>

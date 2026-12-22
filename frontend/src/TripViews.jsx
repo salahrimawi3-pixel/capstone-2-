@@ -7,6 +7,23 @@ import { Button, Modal, Stop, km, mins } from './ui.jsx';
 
 const statuses = { idle: 'Not started', active: 'In progress', done: 'Finished' };
 
+// Read the driver's device position only when a trip action needs a new route.
+function currentDriverLocation() {
+  return new Promise(resolve => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return resolve(null);
+    const timer = setTimeout(() => resolve(null), 10000);
+    const finish = value => { clearTimeout(timer); resolve(value); };
+    try {
+      navigator.geolocation.getCurrentPosition(({ coords, timestamp }) =>
+        finish({ lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy, timestamp }),
+        () => finish(null),
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
 export function DriverTrip({ data, onSaved, notify, refresh }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -36,7 +53,9 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     setBusy(true);
     setError('');
     try {
-      onSaved(await api.updateTrip(action, studentId, trip.id));
+      const needsLocation = !isDemo && ['start', 'pickup', 'reroute'].includes(action);
+      const location = needsLocation ? await currentDriverLocation() : undefined;
+      onSaved(await api.updateTrip(action, studentId, trip.id, location));
       setConfirmFinish(false);
       notify(
         {
@@ -73,13 +92,20 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
       )}
       <div className="card">
         <DriverRouteMap route={route} />
+        {!isDemo && status === 'active' && (
+          <p className="mu">
+            Route start: {route.startLabel || 'Last calculated starting point'}.
+            {' '}Estimates refresh when you pick up a student or regenerate the route.
+            {route.startSource !== 'gps' && ' GPS unavailable or inaccurate; allow location access and regenerate while safely parked.'}
+          </p>
+        )}
         <div className="grid driver-stats">
           <div>
-            <span className="mu">Distance</span>
+            <span className="mu">{status === 'active' ? 'Remaining distance' : 'Distance'}</span>
             <div className="big">{km(route.optimized.km)} km</div>
           </div>
           <div>
-            <span className="mu">Duration</span>
+            <span className="mu">{status === 'active' ? 'Remaining duration (estimate)' : 'Duration'}</span>
             <div className="big">{mins(route.optimized.minutes)} min</div>
           </div>
           <div>
@@ -230,7 +256,8 @@ export function ParentTrip({ data, refresh }) {
             : 'Bus on its way';
   const lastPickup =
     route?.order.reduce((last, { id }, i) => (pickedUpIds.includes(id) ? i : last), -1) ?? -1;
-  const elapsed = route?.optimized.arrivalMinutes[lastPickup] ?? 0;
+  // Server-side reroutes already measure ETAs from their new starting point.
+  const elapsed = isDemo ? (route?.optimized.arrivalMinutes[lastPickup] ?? 0) : 0;
   const arrival = pickedUp ? route?.optimized.minutes : route?.optimized.arrivalMinutes[stopIndex];
   const eta =
     status === 'active' && endsAtSchool && Number.isFinite(arrival) ? Math.max(0, mins(arrival - elapsed)) : null;
@@ -303,6 +330,7 @@ export function ParentTrip({ data, refresh }) {
               </>
             )}
           </p>
+          {!isDemo && status === 'active' && <p className="mu">Estimate from the last route calculation.</p>}
         </div>
       </div>
       {route && (

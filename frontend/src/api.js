@@ -208,8 +208,8 @@ const server = {
       method: 'POST',
       body: { busId, studentIds, traffic, planId: route.id },
     }),
-  updateTrip: (action, studentId, tripId) =>
-    request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId } }),
+  updateTrip: (action, studentId, tripId, location) =>
+    request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId, location } }),
 };
 
 export const api = isDemo ? demo : server;
