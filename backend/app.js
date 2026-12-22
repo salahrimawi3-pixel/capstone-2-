@@ -131,8 +131,10 @@ export function createApp(db, config) {
     }
     const id = randomUUID();
     for (const [key, entry] of plans) if (entry.expires <= Date.now()) plans.delete(key);
-    plans.set(req.sessionID, { ...inputs, route, id, expires: Date.now() + planLifetime });
-    res.json({ ...route, id });
+    // Traffic speed data is only needed for the immediate map display.
+    const { trafficSnapshot, ...planRoute } = route;
+    plans.set(req.sessionID, { ...inputs, route: planRoute, id, expires: Date.now() + planLifetime });
+    res.json({ ...planRoute, trafficSnapshot, id });
   });
   api.post('/trips', admin, adminUpdate(async (tx, req) => {
     const plan = plans.get(req.sessionID);
@@ -142,8 +144,8 @@ export function createApp(db, config) {
   }));
   api.patch('/driver/trip', driver, async (req, res) => {
     const result = await db.run(async tx => {
-      await updateTrip(tx, req.actor, req.body, buildRoute, config.googleKey);
-      return dashboard(tx, req.actor, undefined, identifier(req.body.tripId));
+      const freshRoute = await updateTrip(tx, req.actor, req.body, buildRoute, config.googleKey);
+      return dashboard(tx, req.actor, undefined, identifier(req.body.tripId), freshRoute);
     });
     res.json({ ...result, today: ammanDay() });
   });

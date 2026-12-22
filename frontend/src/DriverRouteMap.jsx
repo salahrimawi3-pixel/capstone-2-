@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { SCHOOL } from './data.js';
 import { PickupMap } from './PickupMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
+import { routeTrafficSegments, trafficColors } from './trafficPolyline.js';
 
 const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
 const mapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID';
@@ -57,13 +58,9 @@ function point({ lat, lng }) {
 function GoogleRouteMap({ route, focusedId }) {
   const host = useRef(null);
   const mapRef = useRef(null);
-  const lineRef = useRef(null);
-  const routeVisibleRef = useRef(true);
   const [status, setStatus] = useState(authFailed ? 'failed' : 'loading');
-  const [showTraffic, setShowTraffic] = useState(true);
-  const [showRoute, setShowRoute] = useState(true);
-  const [trafficError, setTrafficError] = useState(false);
-  const { path, encodedPolyline } = route;
+  const [hasTraffic, setHasTraffic] = useState(false);
+  const { path, encodedPolyline, trafficSnapshot } = route;
   const order = route.remainingOrder ?? route.order;
   const startLabel = route.startLabel || 'Route start';
   const startMarker = route.startSource === 'gps' ? 'C' : route.startSource === 'pickup' ? 'P' : 'S';
@@ -72,7 +69,7 @@ function GoogleRouteMap({ route, focusedId }) {
     if (authFailed || !host.current) return;
     let active = true;
     let markers = [];
-    let line;
+    const lines = [];
     const showFallback = () => {
       if (active) setStatus('failed');
     };
@@ -117,15 +114,18 @@ function GoogleRouteMap({ route, focusedId }) {
         marker.append(pin);
         return marker;
       });
-      line = new Polyline({
-        map,
-        path: geometry,
-        strokeColor: '#2563eb',
-        strokeOpacity: encodedPolyline ? 0.9 : 0.45,
-        strokeWeight: encodedPolyline ? 5 : 3,
-        visible: routeVisibleRef.current,
-      });
-      lineRef.current = line;
+      const segments = encodedPolyline ? routeTrafficSegments(geometry, trafficSnapshot?.intervals) : [];
+      const stretches = segments.length ? segments : [{ path: geometry, color: trafficColors.NORMAL }];
+      for (const stretch of stretches) {
+        lines.push(new Polyline({
+          map,
+          path: stretch.path,
+          strokeColor: stretch.color,
+          strokeOpacity: encodedPolyline ? 0.95 : 0.45,
+          strokeWeight: encodedPolyline ? 6 : 3,
+        }));
+      }
+      setHasTraffic(segments.length > 0);
       if (focusedId) {
         const focused = order.find(stop => stop.id === focusedId);
         if (focused) {
@@ -143,35 +143,9 @@ function GoogleRouteMap({ route, focusedId }) {
       markers.forEach((marker) => {
         marker.map = null;
       });
-      line?.setMap(null);
-      if (lineRef.current === line) lineRef.current = null;
+      lines.forEach(line => line.setMap(null));
     };
-  }, [path, order, encodedPolyline, focusedId, startLabel, startMarker]);
-
-  // Google refreshes the traffic overlay without requesting a new optimized route.
-  useEffect(() => {
-    if (status !== 'ready' || !showTraffic) return;
-    let active = true;
-    let trafficLayer;
-    loadLibraries().then(([{ TrafficLayer }]) => {
-      if (!active || authFailed || !mapRef.current) return;
-      trafficLayer = new TrafficLayer({ autoRefresh: true });
-      trafficLayer.setMap(mapRef.current);
-    }).catch(() => {
-      if (active) setTrafficError(true);
-    });
-    return () => {
-      active = false;
-      trafficLayer?.setMap(null);
-    };
-  }, [status, showTraffic]);
-
-  function toggleRoute(event) {
-    const visible = event.target.checked;
-    routeVisibleRef.current = visible;
-    setShowRoute(visible);
-    lineRef.current?.setVisible(visible);
-  }
+  }, [path, order, encodedPolyline, trafficSnapshot, focusedId, startLabel, startMarker]);
 
   if (status === 'failed')
     return (
@@ -183,21 +157,6 @@ function GoogleRouteMap({ route, focusedId }) {
 
   return (
     <>
-      {status === 'ready' && (
-        <div className="row" style={{ justifyContent: 'flex-start', marginBottom: 8, gap: 16 }}>
-          <label className="check">
-            <input type="checkbox" checked={showTraffic} onChange={(event) => {
-              setTrafficError(false);
-              setShowTraffic(event.target.checked);
-            }} />
-            Live traffic
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={showRoute} onChange={toggleRoute} />
-            Show route
-          </label>
-        </div>
-      )}
       <div
         className="driver-google-map"
         ref={host}
@@ -211,26 +170,25 @@ function GoogleRouteMap({ route, focusedId }) {
             ? `Road route · ${startMarker}: ${startLabel} · S: School`
             : `Pickup locations connected in order · ${startMarker}: ${startLabel} · S: School`}
       </p>
-      {status === 'ready' && showTraffic && (
-        trafficError ? <p className="mu map-legend" role="status">Traffic layer is unavailable. Turn it off and on to retry.</p> : (
-          <div className="mu map-legend" aria-label="Traffic color legend">
+      {status === 'ready' && encodedPolyline && (
+        <div className="mu map-legend">
+          {hasTraffic ? <>
             <div className="row" style={{ justifyContent: 'flex-start', gap: '6px 14px' }}>
               {[
-                ['#34a853', 'No delays'],
-                ['#f9ab00', 'Moderate traffic'],
-                ['#ea4335', 'Slow traffic'],
-                ['#a50e0e', 'Heavy delays'],
-                ['#2563eb', 'Bus route'],
-              ].map(([color, label]) => (
-                <span key={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span aria-hidden="true" style={{ width: 16, height: 4, borderRadius: 3, background: color }} />
+                ['NORMAL', 'Normal traffic'], ['SLOW', 'Slow traffic'],
+                ['TRAFFIC_JAM', 'Traffic delays'], ['UNKNOWN', 'No traffic data'],
+              ].map(([speed, label]) => (
+                <span key={speed} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span aria-hidden="true" style={{ width: 16, height: 4, borderRadius: 3, background: trafficColors[speed] }} />
                   {label}
                 </span>
               ))}
             </div>
-            <p>Google traffic updates automatically where data is available. Hide the blue route to see the road colors beneath it.</p>
-          </div>
-        )
+            <p>Google traffic at route calculation{trafficSnapshot?.calculatedAt &&
+              ` · ${new Date(trafficSnapshot.calculatedAt).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit' })}`}.
+              {' '}Generate or regenerate the route to refresh traffic colors.</p>
+          </> : <p>Traffic colors unavailable for this view. The blue line shows the route only; generate or regenerate to get fresh traffic data.</p>}
+        </div>
       )}
     </>
   );

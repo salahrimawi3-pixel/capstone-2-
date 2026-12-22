@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { buildRoute } from '../backend/routing.js';
+import { routeTrafficSegments, trafficColors } from '../frontend/src/trafficPolyline.js';
+
+const points = [0, 1, 2, 3, 4, 5];
+const intervals = [
+  { endPolylinePointIndex: 2, speed: 'NORMAL' },
+  { startPolylinePointIndex: 2, endPolylinePointIndex: 3, speed: 'SLOW' },
+  { startPolylinePointIndex: 3, endPolylinePointIndex: 5, speed: 'TRAFFIC_JAM' },
+];
+assert.deepEqual(routeTrafficSegments(points, intervals), [
+  { speed: 'NORMAL', color: trafficColors.NORMAL, path: [0, 1, 2] },
+  { speed: 'SLOW', color: trafficColors.SLOW, path: [2, 3] },
+  { speed: 'TRAFFIC_JAM', color: trafficColors.TRAFFIC_JAM, path: [3, 4, 5] },
+]);
+assert.deepEqual(routeTrafficSegments(points, [{ startPolylinePointIndex: 2, endPolylinePointIndex: 3, speed: 'SLOW' }]).map(s => s.speed), ['UNKNOWN', 'SLOW', 'UNKNOWN']);
+assert.deepEqual(routeTrafficSegments(points, [{ startPolylinePointIndex: -1, endPolylinePointIndex: 9, speed: 'NORMAL' }]), []);
+assert.deepEqual(routeTrafficSegments(points, undefined), []);
+assert.deepEqual(routeTrafficSegments(points, [{ endPolylinePointIndex: 5, speed: 'SPEED_UNSPECIFIED' }]), []);
+
+const originalFetch = globalThis.fetch;
+let requests = [];
+let withTraffic = true;
+globalThis.fetch = async (url, options) => {
+  const body = JSON.parse(options.body);
+  requests.push({ url, body, fields: options.headers['X-Goog-FieldMask'] });
+  if (url.endsWith('distanceMatrix/v2:computeRouteMatrix')) {
+    assert.equal(body.routingPreference, 'TRAFFIC_AWARE_OPTIMAL');
+    return Response.json(body.origins.flatMap((_, i) => body.destinations.map((_, j) => ({
+      originIndex: i, destinationIndex: j, condition: 'ROUTE_EXISTS', distanceMeters: 1000, duration: '120s',
+    }))));
+  }
+  assert.ok(url.endsWith('directions/v2:computeRoutes'));
+  assert.deepEqual(body.extraComputations, ['TRAFFIC_ON_POLYLINE']);
+  assert.equal(body.travelMode, 'DRIVE');
+  assert.equal(body.routingPreference, 'TRAFFIC_AWARE');
+  assert.equal(body.polylineQuality, 'HIGH_QUALITY');
+  assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.travelAdvisory.speedReadingIntervals'));
+  return Response.json({ routes: [{ polyline: { encodedPolyline: 'mock-polyline' },
+    ...(withTraffic ? { travelAdvisory: { speedReadingIntervals: intervals } } : {}) }] });
+};
+try {
+  const school = { lat: 31.94, lng: 35.89 };
+  const stop = { id: '1', lat: 31.95, lng: 35.9 };
+  const route = await buildRoute(school, school, [stop], 'mock-key');
+  assert.equal(requests.length, 2, 'one matrix and one route request, no additional call for colors');
+  assert.equal(route.encodedPolyline, 'mock-polyline');
+  assert.deepEqual(route.trafficSnapshot.intervals, intervals);
+  assert.ok(Number.isFinite(Date.parse(route.trafficSnapshot.calculatedAt)));
+  withTraffic = false;
+  requests = [];
+  const noTraffic = await buildRoute(school, school, [stop], 'mock-key');
+  assert.equal(requests.length, 2);
+  assert.equal(noTraffic.encodedPolyline, 'mock-polyline');
+  assert.equal(noTraffic.trafficSnapshot, undefined);
+  requests = [];
+  const offline = await buildRoute(school, school, [stop]);
+  assert.equal(requests.length, 0);
+  assert.equal(offline.trafficSnapshot, undefined);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log('PASS: traffic field mask, existing request count, complete/partial/invalid intervals, shared endpoints and missing-data fallback.');

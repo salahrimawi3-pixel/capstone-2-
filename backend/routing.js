@@ -109,8 +109,16 @@ export async function buildRoute(depot, school, stops, key) {
     const data = await google('computeRoutes', {
       origin: waypoint(depot), destination: waypoint(school), intermediates: route.order.map(waypoint),
       travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
-    }, 'routes.polyline.encodedPolyline', key);
-    route.encodedPolyline = data.routes?.[0]?.polyline?.encodedPolyline;
+      extraComputations: ['TRAFFIC_ON_POLYLINE'],
+      polylineQuality: 'HIGH_QUALITY',
+    }, 'routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals', key);
+    const selected = data.routes?.[0];
+    route.encodedPolyline = selected?.polyline?.encodedPolyline;
+    const intervals = selected?.travelAdvisory?.speedReadingIntervals;
+    if (route.encodedPolyline && Array.isArray(intervals) && intervals.length) {
+      // Return traffic with this exact polyline, for the current display only.
+      route.trafficSnapshot = { intervals, calculatedAt: new Date().toISOString() };
+    }
   }
   return route;
 }

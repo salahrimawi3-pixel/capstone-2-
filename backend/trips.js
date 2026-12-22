@@ -89,7 +89,7 @@ async function loadTrip(db, trip, bus) {
     pickedUpIds: stops.filter(row => ['PICKED_UP', 'DROPPED'].includes(row.STATUS)).map(row => String(row.STUDENT_ID)) };
 }
 
-export async function dashboard(db, actor, childId, selectedTrip) {
+export async function dashboard(db, actor, childId, selectedTrip, freshRoute) {
   if (actor.role === 'admin') {
     const history = await db.rows(`SELECT t.TRIP_ID, t.BUS_ID, TO_CHAR(t.TRIP_DATE, 'YYYY-MM-DD') AS DAY,
       r.TOTAL_DISTANCE_M, r.TOTAL_DURATION_S,
@@ -107,7 +107,15 @@ export async function dashboard(db, actor, childId, selectedTrip) {
       : await findTrip(db, 't.DRIVER_ID = :id', actor.id);
     const bus = tripRow ? (await buses(db, tripRow.BUS_ID))[0] : null;
     const driver = (await drivers(db)).find(row => row.id === String(actor.id));
-    return { bus, driver, trip: await loadTrip(db, tripRow, bus) };
+    const trip = await loadTrip(db, tripRow, bus);
+    // Speed readings belong only to the exact polyline and route version that
+    // was just calculated. Do not persist them or expose them to parents.
+    if (trip && freshRoute?.trafficSnapshot && String(freshRoute.tripId) === trip.id &&
+      Number(trip.route.version) === freshRoute.version &&
+      trip.route.encodedPolyline && trip.route.encodedPolyline === freshRoute.encodedPolyline) {
+      trip.route.trafficSnapshot = freshRoute.trafficSnapshot;
+    }
+    return { bus, driver, trip };
   }
   const linked = await db.rows('SELECT STUDENT_ID FROM STUDENT_GUARDIANS WHERE USER_ID = :id ORDER BY STUDENT_ID', { id: actor.id });
   const allowed = new Set(linked.map(row => String(row.STUDENT_ID)));
@@ -244,6 +252,7 @@ async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, locat
       { route: routeId, position: index + 1, student: Number(stop.id) });
   }
   await db.execute('UPDATE TRIPS SET CURRENT_ROUTE_VERSION = :version WHERE TRIP_ID = :id', { version, id: tripId });
+  return { tripId, version, encodedPolyline: route.encodedPolyline, trafficSnapshot: route.trafficSnapshot };
 }
 
 export async function updateTrip(db, actor, body, buildRoute, googleKey) {
@@ -260,7 +269,7 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
   if (action === 'start') {
     expect(row.STATUS === 'PLANNED' && row.DAY === ammanDay(), 'Only a planned trip scheduled for today can start.', 409);
     await db.execute("UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = LOCALTIMESTAMP WHERE TRIP_ID = :id", { id });
-    await regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
+    return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
   } else if (action === 'pickup') {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip first.', 409);
     const student = identifier(body.studentId);
@@ -269,10 +278,10 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     if (stop.STATUS === 'PICKED_UP') return; // Avoid duplicate API charges on retries.
     await db.execute(`UPDATE TRIP_STOPS SET STATUS = 'PICKED_UP', ACTUAL_TIME = LOCALTIMESTAMP
       WHERE TRIP_ID = :id AND STUDENT_ID = :student AND STATUS = 'PENDING'`, { id, student });
-    await regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location, student);
+    return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location, student);
   } else if (action === 'reroute') {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip before regenerating its route.', 409);
-    await regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
+    return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
   } else if (action === 'finish') {
     expect(row.STATUS === 'IN_PROGRESS', 'Only an active trip can finish.', 409);
     await db.execute("UPDATE TRIP_STOPS SET STATUS = CASE STATUS WHEN 'PICKED_UP' THEN 'DROPPED' ELSE 'ABSENT' END WHERE TRIP_ID = :id AND STATUS IN ('PENDING', 'PICKED_UP')", { id });
@@ -289,6 +298,6 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     await db.execute("UPDATE BUS_ROUTES SET STATUS = CASE WHEN VERSION = (SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id) THEN 'ACTIVE' ELSE 'REPLACED' END WHERE TRIP_ID = :id", { id });
     await db.execute(`UPDATE TRIPS SET STATUS = 'PLANNED', TRIP_DATE = TO_DATE(:today, 'YYYY-MM-DD'),
       STARTED_AT = NULL, FINISHED_AT = NULL WHERE TRIP_ID = :id`, { today, id });
-    await regenerateRemainingRoute(db, id, buildRoute, googleKey);
+    return regenerateRemainingRoute(db, id, buildRoute, googleKey);
   } else expect(false, 'Unknown trip action.');
 }

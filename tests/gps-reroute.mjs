@@ -45,7 +45,10 @@ async function routeBuilder(origin, destination, remaining, key) {
   calls.push({origin, destination, remaining, key});
   const summary = { order:remaining, path:[origin,...remaining,destination],
     km:remaining.length+1, minutes:(remaining.length+1)*5, arrivalMinutes:remaining.map((_,i)=>(i+1)*5), segments:[] };
-  return { order:remaining, path:summary.path, manual:summary, optimized:summary, matrixSource:'Mock Google' };
+  return { order:remaining, path:summary.path, manual:summary, optimized:summary, matrixSource:'Mock Google',
+    encodedPolyline: `mock-polyline-${calls.length}`, trafficSnapshot: {
+      intervals: [{ endPolylinePointIndex: 1, speed: 'SLOW' }], calculatedAt: new Date().toISOString(),
+    } };
 }
 const driver={id:1,role:'driver'}, parent={id:2,role:'parent'};
 const gps = (lat=31.95123,lng=35.90234) => ({lat,lng,accuracy:12,timestamp:Date.now()});
@@ -56,24 +59,30 @@ assert.equal(validDriverLocation(gps(0,0)), false);
 const route = await routeBuilder(school,school,stops);
 const id = await savePlan(db,{bus:{id:'1',driverId:1,schoolId:1,school},day:ammanDay(),route,id:'plan'});
 assert.equal((await dashboard(db,driver)).trip.route.startSource,'school');
-await updateTrip(db,driver,{action:'start',tripId:id,location:gps()},routeBuilder,'test-key');
+const startSnapshot = await updateTrip(db,driver,{action:'start',tripId:id,location:gps()},routeBuilder,'test-key');
 assert.deepEqual(calls.at(-1).origin,{lat:31.95123,lng:35.90234});
 assert.equal(calls.at(-1).key,'test-key');
 let trip=(await dashboard(db,driver)).trip;
+assert.equal(trip.route.trafficSnapshot, undefined, 'traffic readings must not be stored in the database');
+assert.deepEqual((await dashboard(db,driver,undefined,id,startSnapshot)).trip.route.trafficSnapshot, startSnapshot.trafficSnapshot);
+assert.equal((await dashboard(db,driver,undefined,id,{...startSnapshot,encodedPolyline:'different'})).trip.route.trafficSnapshot, undefined);
 assert.equal(trip.route.startSource,'gps');
 assert.deepEqual(trip.route.path[0],calls.at(-1).origin);
 assert.equal(trip.route.remainingOrder.length,3);
-await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'1',location:gps(31.953,35.903)},routeBuilder,'test-key');
+const pickupSnapshot = await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'1',location:gps(31.953,35.903)},routeBuilder,'test-key');
 trip=(await dashboard(db,driver)).trip;
 assert.deepEqual(trip.pickedUpIds,['1']);
 assert.equal(trip.route.order.length,3);
 assert.deepEqual(trip.route.remainingOrder.map(s=>s.id),['2','3']);
 assert.deepEqual(trip.route.path[0],{lat:31.953,lng:35.903});
 assert.deepEqual(trip.route.optimized.arrivalMinutes,[5,10,null]);
+assert.deepEqual((await dashboard(db,driver,undefined,id,pickupSnapshot)).trip.route.trafficSnapshot,pickupSnapshot.trafficSnapshot);
+assert.equal((await dashboard(db,driver,undefined,id,startSnapshot)).trip.route.trafficSnapshot,undefined,'do not mix old traffic with a new route version');
 const callsBefore=calls.length;
 await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'1',location:gps()},routeBuilder,'test-key');
 assert.equal(calls.length,callsBefore,'duplicate pickup must not request a matrix');
-const parentDash = (await dashboard(db,parent,'2')).trip;
+const parentDash = (await dashboard(db,parent,'2',id,pickupSnapshot)).trip;
+assert.equal(parentDash.route.trafficSnapshot,undefined);
 assert.deepEqual(parentDash.route.order.map(s=>s.id),['2']);
 assert.equal(parentDash.route.remainingOrder,undefined);
 assert.equal(parentDash.route.startSource,undefined);
