@@ -3,6 +3,7 @@ const paths = {
   students: <><path d="m2 9 10-5 10 5-10 5L2 9Zm4 2v6c3 3 9 3 12 0v-6M22 9v6"/></>,
   drivers: <><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></>,
   parents: <><circle cx="9" cy="7" r="3"/><path d="M2 20v-2a7 7 0 0 1 14 0v2m1-16a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 5v1"/></>,
+  home: <path d="m3 10 9-7 9 7v11h-6v-7H9v7H3z"/>,
   schools: <><path d="M3 21h18M5 21V10l7-6 7 6v11M10 21v-6h4v6M9 11h6M12 4V2"/></>,
   buses: <><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M8 6h8M7 18v3m10-3v3M2 8v3m20-3v3"/><circle cx="8" cy="15" r=".8"/><circle cx="16" cy="15" r=".8"/></>,
   routes: <><circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h9a4 4 0 0 1 0 8H8a2 2 0 0 0 0 4h9"/></>,

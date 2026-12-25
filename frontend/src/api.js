@@ -273,6 +273,8 @@ const server = {
       method: 'POST',
       body: { busId, studentIds, traffic, planId: route.id },
     }),
+  startDriverRun: (tripType, studentIds, location, confirmBoarding) =>
+    request('/driver/trip/start', { method:'POST', body:{tripType, studentIds, location, confirmBoarding} }),
   updateTrip: (action, studentId, tripId, location, confirmBoarding) =>
     request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId, location, confirmBoarding } }),
   rerouteNavigation: (tripId, version, targetId, location) =>

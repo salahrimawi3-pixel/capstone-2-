@@ -1070,3 +1070,20 @@ dialog .row.modal-actions {margin-top:22px}
  input:not([type="checkbox"]),select,textarea {font-size:16px}
  .btn:not(.sm) {min-height:44px}
 }
+
+.driver-modes h3 {margin-bottom:12px}
+.driver-mode-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.driver-mode {display:flex;align-items:flex-start;flex-direction:column;text-align:left;padding:16px;border:1px solid var(--line,#d7e1e5);border-radius:10px;background:#fff;color:var(--tx,#172c3a);gap:6px;min-width:0;cursor:pointer}
+.driver-mode.selected {border-color:#17617d;background:#edf6fa;box-shadow:0 0 0 1px #17617d}
+.driver-mode:disabled {opacity:.65;cursor:wait}
+.driver-mode-icon {display:grid;place-items:center;width:44px;height:44px;border-radius:10px;background:#e7f2f5;color:#19617b;margin-bottom:4px}
+.driver-mode strong {font-size:18px}
+.driver-mode-count {font-size:12px;font-weight:650;color:#365b6b}
+.driver-run-preview {margin-top:20px;padding-top:16px;border-top:1px solid #dbe4e8}
+.driver-run-students {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;padding-left:20px;margin:8px 0 16px}
+.driver-run-students li {font-size:14px;overflow-wrap:anywhere}
+.driver-run-preview .check {margin:16px 0}
+.driver-run-completion {display:flex;flex-direction:column;gap:12px;align-items:flex-start}
+.home-map-marker {background:#2563eb;color:#fff;border:2px solid #fff;border-radius:50% 50% 50% 8px;transform:rotate(-45deg);width:36px;height:36px;display:grid;place-items:center;box-shadow:0 2px 5px #0004}
+.home-map-marker svg {transform:rotate(45deg)}
+@media(max-width:420px){.driver-mode-grid{grid-template-columns:1fr}.driver-mode{padding:13px}.driver-run-students{grid-template-columns:1fr}}

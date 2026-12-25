@@ -3,7 +3,7 @@ import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { addBus, updateBus, removeBus, saveSchool, removeSchool, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
-import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip, regenerateRemainingRoute, validDriverLocation } from './trips.js';
+import { ammanDay, dashboard, planInputs, savePlan, startDriverRun, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip, regenerateRemainingRoute, validDriverLocation } from './trips.js';
 import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
 import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
 import { reportAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
@@ -205,10 +205,17 @@ export function createApp(db, config) {
       'The plan expired or changed. Generate the route again.', 409);
     await savePlan(tx, plan);
   }));
+  api.post('/driver/trip/start', driver, async (req,res) => {
+    const result=await db.run(async tx=>{
+      const {id,freshRoute}=await startDriverRun(tx,req.actor,req.body,buildRoute,config.googleKey);
+      return dashboard(tx,req.actor,undefined,id,freshRoute);
+    });
+    res.json({...result,today:ammanDay()});
+  });
   api.patch('/driver/trip', driver, async (req, res) => {
     const result = await db.run(async tx => {
       const freshRoute = await updateTrip(tx, req.actor, req.body, buildRoute, config.googleKey);
-      return dashboard(tx, req.actor, undefined, identifier(req.body.tripId), freshRoute);
+      return dashboard(tx, req.actor, undefined, req.body.action==='finish'?undefined:identifier(req.body.tripId), freshRoute);
     });
     res.json({ ...result, today: ammanDay() });
   });
