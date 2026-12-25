@@ -40,7 +40,7 @@ export function Landing({ onSignIn }) {
               <div className="hero-location"><Icon name="location" size={17}/> Made for schools in Amman, Jordan</div>
             </div>
             <div className="hero-photo">
-              <img src={import.meta.env.BASE_URL+'school-bus-amman.webp'} alt="Illustrative school bus travelling through an Amman neighborhood" width="1200" height="800" fetchPriority="high"/>
+              <img src={import.meta.env.BASE_URL+'school-bus-fleet-amman.webp'} alt="Illustration of yellow school buses parked at a fleet depot in Amman, Jordan" width="1440" height="960" fetchPriority="high"/>
             </div>
           </div>
         </section>
@@ -89,23 +89,22 @@ export function Login({ onBack, onSignedIn }) {
   return (
     <main className="login sign-in-page">
       <div className="login-form-side">
-        <header className="login-header"><button type="button" className="brand-link plain-button" onClick={onBack} disabled={busy}><Brand/></button><button type="button" className="text-button" onClick={onBack} disabled={busy}><Icon name="back" size={17}/> Back to home</button></header>
+        <header className="login-header"><button type="button" className="text-button" onClick={onBack} disabled={busy}><Icon name="back" size={17}/> Back to home</button></header>
         <div className="login-form">
+          <div className="login-brand"><Brand/></div>
           <h1>Sign in</h1>
-          <p className="mu">Welcome to SmartRoute.</p>
           {isDemo && <div className="demo-login"><p>Choose a demo account</p><div className="actions">{Object.entries(ACCOUNTS).map(([role,[mail,pass,name]]) => <Button variant="sm" key={role} disabled={busy} onClick={()=>{setEmail(mail);setPassword(pass);setError('');}}>{name}</Button>)}</div></div>}
           <form onSubmit={submit}>
             <label htmlFor="email">Email address</label>
             <input id="email" type="email" autoComplete="username" value={email} onChange={event=>setEmail(event.target.value)} required disabled={busy}/>
             <label htmlFor="password">Password</label>
             <div className="password-field"><input id="password" type={showPassword?'text':'password'} autoComplete="current-password" value={password} onChange={event=>setPassword(event.target.value)} required disabled={busy}/><button type="button" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}><Icon name={showPassword?'eyeOff':'eye'}/></button></div>
-            {!isDemo&&<label className="check remember-check" title="30 days for driver and parent accounts; administrator sessions expire sooner."><input type="checkbox" checked={remember} aria-description="Administrator sessions expire sooner for security." onChange={event=>setRemember(event.target.checked)} disabled={busy}/> Remember for 30 days</label>}
+            {!isDemo&&<label className="check remember-check" title="Stay signed in on this device. Session limits depend on account type."><input type="checkbox" checked={remember} aria-description="Administrator sessions expire sooner for security." onChange={event=>setRemember(event.target.checked)} disabled={busy}/> Remember me</label>}
             {error&&<p className="error" role="alert">{error}</p>}
             <Button variant="pri" className="full login-submit" type="submit" disabled={busy}>{busy?'Signing in…':'Sign in'} {!busy&&<Icon name="arrow" size={18}/>}</Button>
           </form>
         </div>
       </div>
-      <div className="login-photo" aria-hidden="true"><img src={import.meta.env.BASE_URL+'school-bus-amman.webp'} alt=""/></div>
     </main>
   );
 }

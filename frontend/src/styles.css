@@ -494,12 +494,16 @@ dialog::backdrop {
 .landing-step {display:flex;gap:14px;align-items:flex-start}
 .step-number {display:grid;place-items:center;width:32px;height:32px;flex:none;background:#dce9ef;color:var(--blue);border-radius:50%;font-weight:750}
 .landing-footer {max-width:1380px;margin:auto;padding:25px clamp(20px,5vw,72px);display:flex;align-items:center;justify-content:space-between;gap:16px;color:var(--mu);font-size:13px}
-.sign-in-page {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.95fr);background:#fff;padding:0;min-height:100dvh;align-items:stretch;justify-items:stretch}
-.login-form-side {padding:26px clamp(24px,5vw,75px);display:flex;flex-direction:column;min-height:100dvh}
-.login-header {display:flex;justify-content:space-between;align-items:center;gap:12px}
-.login-form {width:min(410px,100%);margin:auto;padding:45px 0 60px}
-.login-form h1 {font-size:36px;font-weight:740;letter-spacing:-.05em}
-.login-form > p {font-size:15px;margin:6px 0 30px}
+/* A distraction-free sign-in page with the SmartRoute brand. */
+.sign-in-page {display:grid;grid-template-columns:minmax(0,1fr);background:#f2f5f5;padding:0;min-height:100vh;min-height:100dvh;align-items:stretch;justify-items:stretch}
+.login-form-side {padding:26px clamp(20px,5vw,64px);display:flex;flex-direction:column;min-height:100vh;min-height:100dvh;gap:24px}
+.login-header {display:flex;align-items:center;gap:12px}
+.login-header .text-button {min-height:44px}
+.login-form {width:min(444px,100%);margin:auto;padding:38px 36px;background:#fff;border:1px solid var(--bd);border-radius:14px;box-shadow:0 10px 34px #183c5410}
+.login-brand {display:flex;justify-content:center;text-align:center;margin-bottom:26px}
+.login-brand .brand {display:flex;flex-direction:column;gap:12px;font-size:26px;font-weight:750}
+.login-brand .brand img {width:64px;height:64px;border-radius:16px}
+.login-form h1 {font-size:26px;text-align:center;font-weight:720;letter-spacing:-.035em;margin:0 0 24px}
 .login-form form label {font-size:13px;margin:18px 0 7px}
 .password-field {position:relative}
 .password-field input {padding-right:47px}
@@ -509,19 +513,12 @@ dialog::backdrop {
 .login-submit {min-height:48px;margin-top:8px;justify-content:center}
 .demo-login {background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:12px;margin:0 0 18px}
 .demo-login p {margin:0 0 8px;font-size:12px;color:var(--mu)}
-.login-photo {position:relative;margin:12px 12px 12px 0;overflow:hidden;border-radius:14px;isolation:isolate}
-.login-photo img {position:absolute;width:100%;height:100%;object-fit:cover;object-position:63% center;z-index:-2}
-.login-photo::after {content:"";position:absolute;inset:0;background:linear-gradient(0deg,#0d2339bd,transparent 55%);z-index:-1}
-.login-photo > div {position:absolute;bottom:36px;left:30px;right:22px;color:white}
-.login-photo h2 {font-size:clamp(27px,3.5vw,44px);letter-spacing:-.05em;margin-top:13px}
 @media(max-width:950px) {
  .hero-inner {grid-template-columns:1fr;max-width:780px}
  .hero-copy h1 {max-width:660px}
  .landing-feature-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
  .landing-feature-card:nth-child(3) {border-left:0;padding-left:0}
  .landing-feature-card:nth-child(n+3) {border-top:1px solid var(--bd)}
- .sign-in-page {grid-template-columns:1fr}
- .login-photo {display:none}
 }
 @media(max-width:600px) {
  .landing-nav {padding:15px 20px}
@@ -540,10 +537,11 @@ dialog::backdrop {
  .landing-steps {grid-template-columns:1fr;gap:24px}
  .landing-footer {flex-wrap:wrap;padding:22px 20px}
  .landing-footer > span:not(.brand) {font-size:12px;order:3;width:100%}
- .login-form-side {padding:20px}
- .login-header .brand {font-size:19px}
- .login-header .text-button {font-size:12px}
- .login-form {padding-bottom:44px}
+ .login-form-side {padding:16px 20px max(22px,env(safe-area-inset-bottom));gap:16px}
+ .login-header .text-button {font-size:13px}
+ .login-form {padding:28px 24px;margin:auto}
+ .login-brand .brand img {width:56px;height:56px;border-radius:14px}
+ .login-brand {margin-bottom:21px}
 }
 
 /* SmartRoute active-trip navigation. Keep the original overview map elsewhere. */
