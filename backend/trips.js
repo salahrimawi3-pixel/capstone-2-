@@ -323,6 +323,49 @@ export async function monitorTripTraffic(db, actor, body, { monitor, checkRoute,
   }
 }
 
+export const MAX_NAVIGATION_REROUTES = 3;
+export const NAVIGATION_REROUTE_COOLDOWN_MS = 120_000;
+
+// Reserve in a committed transaction before any paid request. A network failure,
+// browser reload, or server restart cannot refund or reset the reservation.
+export async function reserveNavigationReroute(db, actor, body, googleKey, now = Date.now()) {
+  expect(actor.role === 'driver', 'This action is unavailable to your role.', 403);
+  const id = identifier(body.tripId);
+  const row = await first(db, 'SELECT * FROM TRIPS WHERE TRIP_ID = :id AND DRIVER_ID = :driver FOR UPDATE',
+    { id, driver: actor.id });
+  expect(row, 'Assigned trip not found.', 404);
+  if (row.STATUS !== 'IN_PROGRESS') return { status: 'inactive' };
+  if (Number(body.version) !== Number(row.CURRENT_ROUTE_VERSION)) return { status: 'route_changed' };
+  if (!googleKey) return { status: 'not_configured' };
+  const location = body.location;
+  if (!validDriverLocation(location, now) || location.accuracy > 25 || now - location.timestamp > 20000) {
+    return { status: 'gps_unavailable' };
+  }
+  const count = Number(row.NAVIGATION_REROUTE_COUNT);
+  const last = Number(row.NAVIGATION_LAST_REROUTE_MS);
+  // Fail closed if the budget migration has not yet been run.
+  if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(last)) return { status: 'unavailable' };
+  if (count >= MAX_NAVIGATION_REROUTES) return { status: 'limit', count };
+  if (last > 0 && now - last < NAVIGATION_REROUTE_COOLDOWN_MS) return { status: 'cooldown', count };
+  const bus = (await buses(db, row.BUS_ID))[0];
+  const trip = await loadTrip(db, row, bus);
+  if (!trip || !validPoint(bus?.school)) return { status: 'unavailable' };
+  const target = trip.route.remainingOrder[0] ?? { lat: bus.school.lat, lng: bus.school.lng };
+  if (!validPoint(target)) return { status: 'unavailable' };
+  const targetId = target.id == null ? null : String(target.id);
+  if (body.targetId !== targetId) return { status: 'route_changed' };
+  await db.execute('UPDATE TRIPS SET NAVIGATION_REROUTE_COUNT = :count, NAVIGATION_LAST_REROUTE_MS = :last WHERE TRIP_ID = :id',
+    { count: count + 1, last: now, id });
+  return { status: 'reserved', count: count + 1, target, origin: { lat: location.lat, lng: location.lng },
+    version: Number(row.CURRENT_ROUTE_VERSION), id };
+}
+
+export async function navigationReservationCurrent(db, actor, reservation) {
+  const row = await first(db, 'SELECT STATUS, CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id AND DRIVER_ID = :driver',
+    { id: reservation.id, driver: actor.id });
+  return row?.STATUS === 'IN_PROGRESS' && Number(row.CURRENT_ROUTE_VERSION) === reservation.version;
+}
+
 export async function updateTrip(db, actor, body, buildRoute, googleKey) {
   const { action } = body;
   const id = identifier(body.tripId);
@@ -337,7 +380,8 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
   if (action === 'start') {
     expect(row.STATUS === 'PLANNED' && row.DAY === ammanDay(), 'Only a planned trip scheduled for today can start.', 409);
     await db.execute(`UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = LOCALTIMESTAMP,
-      TRAFFIC_CHECK_COUNT = 0, TRAFFIC_LAST_CHECK_MS = 0, TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0
+      TRAFFIC_CHECK_COUNT = 0, TRAFFIC_LAST_CHECK_MS = 0, TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0,
+      NAVIGATION_REROUTE_COUNT = 0, NAVIGATION_LAST_REROUTE_MS = 0
       WHERE TRIP_ID = :id`, { id });
     return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
   } else if (action === 'pickup') {
@@ -368,7 +412,8 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     await db.execute("UPDATE BUS_ROUTES SET STATUS = CASE WHEN VERSION = (SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id) THEN 'ACTIVE' ELSE 'REPLACED' END WHERE TRIP_ID = :id", { id });
     await db.execute(`UPDATE TRIPS SET STATUS = 'PLANNED', TRIP_DATE = TO_DATE(:today, 'YYYY-MM-DD'),
       STARTED_AT = NULL, FINISHED_AT = NULL, TRAFFIC_CHECK_COUNT = 0, TRAFFIC_LAST_CHECK_MS = 0,
-      TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0 WHERE TRIP_ID = :id`, { today, id });
+      TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0,
+      NAVIGATION_REROUTE_COUNT = 0, NAVIGATION_LAST_REROUTE_MS = 0 WHERE TRIP_ID = :id`, { today, id });
     return regenerateRemainingRoute(db, id, buildRoute, googleKey);
   } else expect(false, 'Unknown trip action.');
 }

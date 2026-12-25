@@ -863,3 +863,80 @@ dialog::backdrop {
   opacity: .5;
   cursor: default;
 }
+
+/* Dedicated, responsive driving display; the underlying map is not remounted. */
+.navigation-panel { min-width: 0; }
+.navigation-instruction {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  background: #182e49; color: #fff; border-radius: 12px; margin-bottom: 9px;
+}
+.navigation-maneuver {
+  flex: 0 0 42px; display: grid; place-items: center; height: 44px;
+  color: #9cd4ff; font-size: 34px; font-weight: 800; line-height: 1;
+}
+.navigation-instruction-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.navigation-instruction-copy span, .navigation-instruction-copy small {
+  display: block; font-size: 12px; color: #c2d7eb; line-height: 1.25;
+}
+.navigation-instruction-copy strong {
+  display: block; font-size: clamp(17px, 3.3vw, 23px); line-height: 1.24; margin: 3px 0;
+}
+.navigation-expand {
+  flex: none; border: 1px solid #6c859d; color: white; background: #263e59;
+  border-radius: 10px; padding: 10px; font-size: 13px; font-weight: 700; min-height: 44px;
+}
+.navigation-expand:disabled { opacity: .5; }
+.navigation-fullscreen {
+  position: fixed; inset: 0; z-index: 9999; width: 100%; height: 100dvh;
+  box-sizing: border-box; display: flex; flex-direction: column; gap: 0;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  background: #101e30; color: white; overflow: hidden;
+}
+.navigation-fullscreen .navigation-instruction { margin: 0 0 8px; flex: none; }
+.navigation-fullscreen .navigation-map-shell { flex: 1; min-height: 80px; overflow: hidden; }
+.navigation-fullscreen .driver-google-map.navigation-map { height: 100%; min-height: 0; width: 100%; border-radius: 10px; }
+.navigation-fullscreen .navigation-map-controls { top: 14px; }
+.navigation-fullscreen .navigation-estimate {
+  flex: none; margin-top: 8px; border-color: #344760; background: #182b43; color: #fff; padding: 10px 12px;
+}
+.navigation-fullscreen .navigation-estimate-grid > div + div { border-color: #40536a; }
+.navigation-fullscreen .navigation-estimate .mu, .navigation-fullscreen .navigation-traffic-key { color: #c4d4e5; }
+.navigation-fullscreen .navigation-eta strong { color: #86e2bd; }
+.navigation-fullscreen .navigation-warning { color: #ffd08d; }
+.navigation-fullscreen .navigation-traffic-key { flex: none; max-height: 65px; overflow: auto; }
+.navigation-fullscreen-actions {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex: none; padding: 8px 2px 0; font-size: 13px;
+}
+.navigation-fullscreen-actions small { display: block; color: #b8d4ed; font-size: 11px; }
+.navigation-fullscreen-actions .btn { min-height: 44px; flex: none; }
+.navigation-reroute-status { margin: 6px 2px 0; color: #536a83; font-size: 12px; }
+.navigation-fullscreen .navigation-reroute-status { color: #b8d4ed; flex: none; }
+.navigation-bus-marker {
+  display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+  background: #276af23a; border: 2px solid #a7cbff; box-shadow: 0 2px 10px #12284666;
+}
+.navigation-bus-vehicle {
+  display: block; position: relative; width: 21px; height: 34px; border-radius: 7px 7px 5px 5px;
+  background: #f7bb49; border: 2px solid #fff; box-shadow: 0 2px 6px #162e48aa;
+  transform: rotate(var(--bus-bearing, 0deg));
+}
+.navigation-bus-vehicle::before {
+  content: ''; position: absolute; left: 5px; right: 5px; top: -8px;
+  border-bottom: 5px solid #fff; border-left: 4px solid transparent; border-right: 4px solid transparent;
+}
+.navigation-bus-glass { position: absolute; inset: 3px 2px auto; height: 9px; border-radius: 3px; background: #223a54; }
+.navigation-bus-glass::after {
+  content: ''; position: absolute; left: 1px; right: 1px; top: 15px;
+  height: 4px; background: #34495d; border-radius: 2px;
+}
+.navigation-bus-marker.heading-unknown .navigation-bus-vehicle::before { display: none; }
+.navigation-bus-marker.gps-stale { opacity: .65; background: #64748b55; }
+@media (max-height: 500px) and (orientation: landscape) {
+  .navigation-fullscreen .navigation-instruction { padding: 5px 10px; }
+  .navigation-fullscreen .navigation-instruction-copy small { display: none; }
+  .navigation-fullscreen .navigation-estimate { padding: 6px 10px; }
+  .navigation-fullscreen .navigation-estimate-grid strong { font-size: 20px; }
+  .navigation-fullscreen .navigation-traffic-key { display: none; }
+}

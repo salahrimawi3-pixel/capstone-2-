@@ -58,6 +58,43 @@ async function getMatrix(points, key) {
   return matrix;
 }
 
+const navigationStepFields = 'routes.legs.steps.distanceMeters,routes.legs.steps.navigationInstruction';
+const legFields = 'routes.legs.polyline.encodedPolyline,routes.legs.travelAdvisory.speedReadingIntervals,routes.legs.duration,routes.legs.distanceMeters,' + navigationStepFields;
+
+function navigationLeg(leg, targetId, calculatedAt = new Date().toISOString()) {
+  if (!leg?.polyline?.encodedPolyline) return undefined;
+  const intervals = leg.travelAdvisory?.speedReadingIntervals;
+  const duration = typeof leg.duration === 'string' && /^\d+(\.\d+)?s$/.test(leg.duration)
+    ? Number(leg.duration.slice(0, -1)) : null;
+  return {
+    targetId: targetId == null ? null : String(targetId),
+    encodedPolyline: leg.polyline.encodedPolyline,
+    durationSeconds: Number.isFinite(duration) ? duration : null,
+    distanceMeters: Number.isFinite(leg.distanceMeters) && leg.distanceMeters >= 0 ? leg.distanceMeters : null,
+    calculatedAt,
+    trafficSnapshot: Array.isArray(intervals) && intervals.length ? { intervals, calculatedAt } : undefined,
+    steps: Array.isArray(leg.steps) ? leg.steps.map(step => ({
+      distanceMeters: Number.isFinite(step.distanceMeters) && step.distanceMeters >= 0 ? step.distanceMeters : null,
+      maneuver: step.navigationInstruction?.maneuver ?? null,
+      instructions: step.navigationInstruction?.instructions ?? null,
+    })) : [],
+  };
+}
+
+// Wrong-turn assistance: ONE traffic-aware route for the next stop only.
+// No matrix, pickup reordering, or full-trip recalculation.
+export async function refreshNavigationLeg(origin, target, key) {
+  if (!key) throw new Error('Google Routes is not configured.');
+  const data = await google('computeRoutes', {
+    origin: waypoint(origin), destination: waypoint(target),
+    travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
+    extraComputations: ['TRAFFIC_ON_POLYLINE'], polylineQuality: 'HIGH_QUALITY',
+  }, legFields, key);
+  const leg = navigationLeg(data.routes?.[0]?.legs?.[0], target.id);
+  if (!leg) throw new Error('Next-stop road route unavailable.');
+  return leg;
+}
+
 export async function buildRoute(depot, school, stops, key) {
   const points = [depot, ...stops, school];
   const matrix = await getMatrix(points, key);
@@ -88,7 +125,7 @@ export async function buildRoute(depot, school, stops, key) {
       travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
       extraComputations: ['TRAFFIC_ON_POLYLINE'],
       polylineQuality: 'HIGH_QUALITY',
-    }, 'routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals,routes.legs.polyline.encodedPolyline,routes.legs.travelAdvisory.speedReadingIntervals,routes.legs.duration,routes.legs.distanceMeters', key);
+    }, 'routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals,routes.legs.polyline.encodedPolyline,routes.legs.travelAdvisory.speedReadingIntervals,routes.legs.duration,routes.legs.distanceMeters,' + navigationStepFields, key);
     const selected = data.routes?.[0];
     route.encodedPolyline = selected?.polyline?.encodedPolyline;
     const calculatedAt = new Date().toISOString();
@@ -99,22 +136,7 @@ export async function buildRoute(depot, school, stops, key) {
     }
     // The first leg is from the calculated origin to the next pickup (or school).
     // Request it within the existing traffic-aware route call, not a separate call.
-    const firstLeg = selected?.legs?.[0];
-    const legPolyline = firstLeg?.polyline?.encodedPolyline;
-    if (legPolyline) {
-      const legIntervals = firstLeg.travelAdvisory?.speedReadingIntervals;
-      const durationSeconds = typeof firstLeg.duration === 'string' && /^\d+(\.\d+)?s$/.test(firstLeg.duration)
-        ? Number(firstLeg.duration.slice(0, -1)) : null;
-      route.nextLeg = {
-        targetId: route.order[0]?.id == null ? null : String(route.order[0].id),
-        encodedPolyline: legPolyline,
-        durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : null,
-        distanceMeters: Number.isFinite(firstLeg.distanceMeters) && firstLeg.distanceMeters >= 0 ? firstLeg.distanceMeters : null,
-        calculatedAt,
-        trafficSnapshot: Array.isArray(legIntervals) && legIntervals.length
-          ? { intervals: legIntervals, calculatedAt } : undefined,
-      };
-    }
+    route.nextLeg = navigationLeg(selected?.legs?.[0], route.order[0]?.id, calculatedAt);
   }
   return route;
 }

@@ -210,6 +210,8 @@ const server = {
     }),
   updateTrip: (action, studentId, tripId, location) =>
     request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId, location } }),
+  rerouteNavigation: (tripId, version, targetId, location) =>
+    request('/driver/trip/navigation-reroute', { method: 'POST', body: { tripId, version, targetId, location } }),
   checkTraffic: (tripId, version, location) =>
     request('/driver/trip/traffic', { method: 'POST', body: { tripId, version, location } }),
 };

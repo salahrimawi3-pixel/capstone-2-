@@ -30,7 +30,9 @@ export function watchDriverLocation(geolocation, onFix, onStatus) {
   try {
     watchId = geolocation.watchPosition(({ coords, timestamp }) => {
       if (!active) return;
-      const fix = { lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy, timestamp };
+      const fix = { lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy, timestamp,
+        heading: Number.isFinite(coords.heading) ? coords.heading : null,
+        speed: Number.isFinite(coords.speed) ? coords.speed : null };
       if (isFreshLocation(fix)) {
         onFix(fix);
         onStatus('active');

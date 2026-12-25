@@ -3,8 +3,8 @@ import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { addBus, expect, first, identifier, saveStudent, text } from './records.js';
-import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic } from './trips.js';
-import { buildRoute, checkOrderedRouteTraffic } from './routing.js';
+import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent } from './trips.js';
+import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
 import { createTrafficMonitor } from './trafficMonitor.js';
 
 const sessionCall = (req, action) => new Promise((resolve, reject) =>
@@ -162,6 +162,16 @@ export function createApp(db, config) {
       return { monitor: checked.monitor, dashboard: updated ? { ...updated, today: ammanDay() } : null };
     });
     res.json(result);
+  });
+  api.post('/driver/trip/navigation-reroute', driver, async (req, res) => {
+    const permit = await db.run(tx => reserveNavigationReroute(tx, req.actor, req.body, config.googleKey));
+    if (permit.status !== 'reserved') return res.json({ status: permit.status, count: permit.count });
+    // Reservation is already committed. Failures still count toward the budget.
+    let leg;
+    try { leg = await refreshNavigationLeg(permit.origin, permit.target, config.googleKey); }
+    catch { return res.json({ status: 'unavailable', count: permit.count }); }
+    const current = await db.run(tx => navigationReservationCurrent(tx, req.actor, permit));
+    res.json(current ? { status: 'rerouted', count: permit.count, leg } : { status: 'route_changed', count: permit.count });
   });
   api.use((_req, res) => res.status(404).json({ message: 'API endpoint not found.' }));
   api.use((error, _req, res, _next) => {

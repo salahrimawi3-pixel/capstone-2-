@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildRoute, checkOrderedRouteTraffic } from '../backend/routing.js';
+import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from '../backend/routing.js';
 import { routeTrafficSegments, trafficColors } from '../frontend/src/trafficPolyline.js';
 
 const points = [0, 1, 2, 3, 4, 5];
@@ -40,13 +40,14 @@ globalThis.fetch = async (url, options) => {
   assert.equal(body.travelMode, 'DRIVE');
   assert.equal(body.routingPreference, 'TRAFFIC_AWARE');
   assert.equal(body.polylineQuality, 'HIGH_QUALITY');
-  assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.travelAdvisory.speedReadingIntervals'));
+  if (body.intermediates) assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.travelAdvisory.speedReadingIntervals'));
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.polyline.encodedPolyline'));
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.travelAdvisory.speedReadingIntervals'));
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.duration'));
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.distanceMeters'));
   return Response.json({ routes: [{ polyline: { encodedPolyline: 'mock-polyline' },
     legs: [{ polyline: { encodedPolyline: 'first-leg' }, duration: '240.5s', distanceMeters: 1700,
+      steps: [{ distanceMeters: 1700, navigationInstruction: { maneuver: 'TURN_RIGHT', instructions: 'Turn right onto Test Road' } }],
       ...(withTraffic ? { travelAdvisory: { speedReadingIntervals: intervals } } : {}) }],
     ...(withTraffic ? { travelAdvisory: { speedReadingIntervals: intervals } } : {}) }] });
 };
@@ -61,6 +62,15 @@ try {
   assert.equal(route.nextLeg.encodedPolyline, 'first-leg');
   assert.equal(route.nextLeg.durationSeconds, 240.5);
   assert.equal(route.nextLeg.distanceMeters, 1700);
+  assert.deepEqual(route.nextLeg.steps, [{ distanceMeters: 1700, maneuver: 'TURN_RIGHT', instructions: 'Turn right onto Test Road' }]);
+  assert.ok(requests[1].fields.includes('routes.legs.steps.navigationInstruction'));
+  assert.ok(requests[1].fields.includes('routes.legs.steps.distanceMeters'));
+  requests = [];
+  const refreshed = await refreshNavigationLeg(school, stop, 'mock-key');
+  assert.equal(requests.length, 1, 'wrong turn consumes exactly one request, no matrix');
+  assert.equal(requests[0].body.intermediates, undefined);
+  assert.equal(refreshed.targetId, '1');
+  assert.deepEqual(refreshed.steps, route.nextLeg.steps);
   assert.equal(route.nextLeg.calculatedAt, route.trafficSnapshot.calculatedAt);
   assert.deepEqual(route.nextLeg.trafficSnapshot, route.trafficSnapshot);
   assert.ok(Number.isFinite(Date.parse(route.trafficSnapshot.calculatedAt)));

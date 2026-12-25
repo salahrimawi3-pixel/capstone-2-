@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { ammanDay, dashboard, savePlan, updateTrip, validDriverLocation, monitorTripTraffic } from '../backend/trips.js';
+import { ammanDay, dashboard, savePlan, updateTrip, validDriverLocation, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, NAVIGATION_REROUTE_COOLDOWN_MS } from '../backend/trips.js';
 import { createTrafficMonitor, TRAFFIC_CHECK_INTERVAL_MS } from '../backend/trafficMonitor.js';
 
 const sqlite = new DatabaseSync(':memory:');
@@ -15,7 +15,7 @@ CREATE TABLE STUDENT_LOCATIONS (LOCATION_ID INTEGER PRIMARY KEY, STUDENT_ID INTE
 CREATE TABLE STUDENT_GUARDIANS (STUDENT_ID INTEGER, USER_ID INTEGER);
 CREATE TABLE TRIPS (TRIP_ID INTEGER PRIMARY KEY, BUS_ID INTEGER, DRIVER_ID INTEGER, SCHOOL_ID INTEGER, TRIP_TYPE TEXT, TRIP_DATE TEXT,
   BASELINE_DISTANCE_M INTEGER, BASELINE_DURATION_S INTEGER, CURRENT_ROUTE_VERSION INTEGER, STATUS TEXT DEFAULT 'PLANNED', STARTED_AT TEXT, FINISHED_AT TEXT,
-  TRAFFIC_CHECK_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_CHECK_MS INTEGER DEFAULT 0, TRAFFIC_REROUTE_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_REROUTE_MS INTEGER DEFAULT 0);
+  TRAFFIC_CHECK_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_CHECK_MS INTEGER DEFAULT 0, TRAFFIC_REROUTE_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_REROUTE_MS INTEGER DEFAULT 0, NAVIGATION_REROUTE_COUNT INTEGER DEFAULT 0, NAVIGATION_LAST_REROUTE_MS INTEGER DEFAULT 0);
 CREATE TABLE TRIP_STOPS (TRIP_ID INTEGER, STOP_ORDER INTEGER, BASELINE_ORDER INTEGER, STUDENT_ID INTEGER, LATITUDE REAL, LONGITUDE REAL, ADDRESS TEXT,
   ETA_OFFSET_SECONDS INTEGER, STATUS TEXT DEFAULT 'PENDING', ACTUAL_TIME TEXT, PRIMARY KEY (TRIP_ID, STOP_ORDER));
 CREATE TABLE BUS_ROUTES (ROUTE_ID INTEGER PRIMARY KEY, TRIP_ID INTEGER, VERSION INTEGER, REASON TEXT, TOTAL_DISTANCE_M INTEGER, TOTAL_DURATION_S INTEGER,
@@ -78,8 +78,35 @@ assert.equal((await dashboard(db,driver,undefined,id,{...startSnapshot,encodedPo
 assert.equal(trip.route.startSource,'gps');
 assert.deepEqual(trip.route.path[0],calls.at(-1).origin);
 assert.equal(trip.route.remainingOrder.length,3);
+// A reservation uses the assigned driver's current route and existing next stop,
+ // independent of the traffic-monitor counters or optimizer.
+ const now = Date.now();
+ const request = { tripId: id, version: trip.route.version, targetId: '1', location: gps() };
+ assert.equal((await reserveNavigationReroute(db, driver, { ...request, location: { ...request.location, accuracy: 80 } }, 'test-key', now)).status, 'gps_unavailable');
+ assert.equal((await reserveNavigationReroute(db, driver, { ...request, targetId: '2' }, 'test-key', now)).status, 'route_changed');
+ assert.equal((await reserveNavigationReroute(db, driver, { ...request, version: 0 }, 'test-key', now)).status, 'route_changed');
+ await assert.rejects(reserveNavigationReroute(db, parent, request, 'test-key', now));
+ await assert.rejects(reserveNavigationReroute(db, { id: 999, role: 'driver' }, request, 'test-key', now));
+ const firstReservation = await reserveNavigationReroute(db, driver, request, 'test-key', now);
+ assert.equal(firstReservation.status, 'reserved');
+ assert.equal(firstReservation.count, 1);
+ assert.equal(firstReservation.target.id, '1');
+ assert.equal(await navigationReservationCurrent(db, driver, firstReservation), true);
+ assert.equal((await reserveNavigationReroute(db, driver, request, 'test-key', now + 1)).status, 'cooldown');
+ for (let i = 1; i <= 2; i++) {
+   const at = now + i * NAVIGATION_REROUTE_COOLDOWN_MS;
+   const reservation = await reserveNavigationReroute(db, driver, { ...request, location: { ...request.location, timestamp: at } }, 'test-key', at);
+   assert.equal(reservation.status, 'reserved');
+   assert.equal(reservation.count, i + 1);
+ }
+ const at = now + 3 * NAVIGATION_REROUTE_COOLDOWN_MS;
+ assert.equal((await reserveNavigationReroute(db, driver, { ...request, location: { ...request.location, timestamp: at } }, 'test-key', at)).status, 'limit');
+ assert.equal(sqlite.prepare('SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = ?').get(id).CURRENT_ROUTE_VERSION, trip.route.version);
+ assert.equal(sqlite.prepare('SELECT TRAFFIC_CHECK_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).TRAFFIC_CHECK_COUNT, 0);
 const pickupSnapshot = await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'1',location:gps(31.953,35.903)},routeBuilder,'test-key');
 trip=(await dashboard(db,driver)).trip;
+assert.equal(await navigationReservationCurrent(db, driver, firstReservation), false);
+assert.equal(sqlite.prepare('SELECT NAVIGATION_REROUTE_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).NAVIGATION_REROUTE_COUNT, 3);
 assert.deepEqual(trip.pickedUpIds,['1']);
 assert.equal(trip.route.order.length,3);
 assert.deepEqual(trip.route.remainingOrder.map(s=>s.id),['2','3']);
@@ -181,5 +208,6 @@ trip=(await dashboard(db,driver)).trip;
 assert.equal(trip.route.startSource,'school');
 assert.equal(trip.route.remainingOrder.length,3);
 assert.equal(sqlite.prepare('SELECT TRAFFIC_CHECK_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).TRAFFIC_CHECK_COUNT,0);
+assert.equal(sqlite.prepare('SELECT NAVIGATION_REROUTE_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).NAVIGATION_REROUTE_COUNT,0);
 console.log('PASS: GPS origin, route version persistence, remaining pickups, parent privacy, automatic monitoring, persisted limits, reroute failure handling, school drop-off, finish/reset.');
 sqlite.close();

@@ -113,6 +113,22 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const nextIndex = route.order.findIndex(({ id }) => id === next?.id);
   const nextTarget = next ?? (endsAtSchool ? school : undefined);
 
+  async function rerouteNavigation(location, targetId) {
+    if (working.current || !navigating || document.hidden) return null;
+    working.current = true;
+    setBusy(true);
+    try {
+      const result = await api.rerouteNavigation(tripId, routeVersion, targetId, location);
+      if (result.status === 'route_changed' || result.status === 'inactive') await refresh();
+      return result;
+    } catch {
+      return { status: 'unavailable' };
+    } finally {
+      working.current = false;
+      setBusy(false);
+    }
+  }
+
   async function update(action, studentId) {
     if (working.current) return;
     working.current = true;
@@ -170,7 +186,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           <span className="navigation-pickup-count">{count}/{route.order.length} picked up</span>
         </div>}
         <DriverRouteMap route={route} navigation={navigating} nextTarget={navigating ? nextTarget : undefined}
-          liveLocation={gps.location} liveStatus={gps.status} />
+          liveLocation={gps.location} liveStatus={gps.status} tripId={tripId} busy={busy} tripError={error}
+          onNavigationReroute={rerouteNavigation} onConfirmStop={() => update(next ? 'pickup' : 'finish', next?.id)} />
         {navigating && (
           <>
             <div className="navigation-action-row">
