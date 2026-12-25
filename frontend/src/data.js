@@ -63,7 +63,7 @@ export const NAVIGATION = {
     ['buses', 'Buses'],
     ['routes', 'Trips & routes'],
   ],
-  driver: [['trip', 'My trip'], ['navigation', 'Navigation']],
+  driver: [['trip', 'My trip']],
   parent: [['child', 'My child']],
 };
 

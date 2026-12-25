@@ -163,7 +163,7 @@ const demo = {
       if (action === 'start' && trip.status === 'idle') {
         const route = dashboard('driver', data).trip.route;
         if (!route.order.length) throw new Error('There are no pickup stops for this trip.');
-        data.trip = { status: 'active', timing: { startedAtMs: Date.now(), routeCalculatedAtMs: Date.now(), finishedAtMs: null }, pickedUpIds: [], stops: route.order.map(student => ({ ...student, status: 'PENDING' })), originalRoute: route, route };
+        data.trip = { status: 'active', pickedUpIds: [], stops: route.order.map(student => ({ ...student, status: 'PENDING' })), originalRoute: route, route };
       } else if (
         (action === 'pickup' || action === 'absent') &&
         trip.status === 'active' &&
@@ -177,12 +177,10 @@ const demo = {
         trip.absentIds = [...new Set([...(trip.absentIds || []), ...(action === 'absent' ? [studentId] : [])])];
         const remaining = trip.stops.filter(({ status }) => status === 'PENDING');
         const rerouted = optimize(remaining, 0.6);
-        trip.timing = { ...trip.timing, routeCalculatedAtMs: Date.now() };
         trip.route = { ...trip.route, ...rerouted, version: (trip.route.version || 1) + 1,
           startLabel: 'Current location', endsAtSchool: true };
       } else if (action === 'finish' && trip.status === 'active') {
         trip.status = 'done';
-        trip.timing = { ...trip.timing, finishedAtMs: Date.now() };
       } else if (action === 'reset' && trip.status === 'done') {
         data.trip = { status: 'idle', pickedUpIds: [], stops: undefined, route: trip.originalRoute ?? trip.route };
       } else {

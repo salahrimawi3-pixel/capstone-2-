@@ -20,7 +20,7 @@ CREATE TABLE TRIP_STOPS (TRIP_ID INTEGER, STOP_ORDER INTEGER, BASELINE_ORDER INT
   ETA_OFFSET_SECONDS INTEGER, STATUS TEXT DEFAULT 'PENDING', ACTUAL_TIME TEXT, PRIMARY KEY (TRIP_ID, STOP_ORDER));
 CREATE TABLE BUS_ROUTES (ROUTE_ID INTEGER PRIMARY KEY, TRIP_ID INTEGER, VERSION INTEGER, REASON TEXT, TOTAL_DISTANCE_M INTEGER, TOTAL_DURATION_S INTEGER,
   POLYLINE TEXT, PLAN_KEY TEXT, MATRIX_SOURCE TEXT, ALGORITHM TEXT DEFAULT 'TWO_OPT', STATUS TEXT DEFAULT 'ACTIVE', START_LATITUDE REAL, START_LONGITUDE REAL, START_SOURCE TEXT,
-  CREATED_AT TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(TRIP_ID, VERSION));
+  UNIQUE(TRIP_ID, VERSION));
 CREATE TABLE BUS_ROUTE_STOPS (ROUTE_ID INTEGER, STOP_POSITION INTEGER, STUDENT_ID INTEGER, PRIMARY KEY(ROUTE_ID, STOP_POSITION));
 INSERT INTO USERS (USER_ID, NAME, USER_ROLE) VALUES (1, 'Driver', 'driver'), (2, 'Parent', 'parent');
 INSERT INTO SCHOOLS VALUES (1, 'School', 31.94, 35.89);
@@ -34,8 +34,6 @@ const sql = q => q.replace(/\s+FOR UPDATE\b/g, '')
   .replace(/::integer/g, '')
   .replace(/TO_(DATE|CHAR)\(([^,]+), 'YYYY-MM-DD'\)/g, '$2')
   .replace(/EXTRACT\(EPOCH FROM \(LOCALTIMESTAMP - CREATED_AT\)\)/g, '300') // fixture: stored route is five minutes old
-  .replace(/EXTRACT\(EPOCH FROM CURRENT_TIMESTAMP\)/g, "((julianday('now') - 2440587.5) * 86400)")
-  .replace(/EXTRACT\(EPOCH FROM \(LOCALTIMESTAMP - ([tr]\.[A-Z_]+)\)\)/g, "((julianday('now') - julianday($1)) * 86400)")
   .replace(/LOCALTIMESTAMP/g, 'CURRENT_TIMESTAMP');
 const db = {
   rows: async (q, binds={}) => sqlite.prepare(sql(q)).all(binds),
@@ -66,15 +64,11 @@ assert.equal(validDriverLocation(gps(0,0)), false);
 const route = await routeBuilder(school,school,stops);
 const id = await savePlan(db,{bus:{id:'1',driverId:1,schoolId:1,school},day:ammanDay(),route,id:'plan'});
 assert.equal((await dashboard(db,driver)).trip.route.startSource,'school');
-assert.equal((await dashboard(db,driver)).trip.timing.startedAtMs,null);
-assert.ok(Number.isFinite((await dashboard(db,driver)).trip.timing.routeCalculatedAtMs));
 assert.equal(sqlite.prepare('SELECT ALGORITHM FROM BUS_ROUTES WHERE TRIP_ID = ?').get(id).ALGORITHM,'EXACT_SEARCH');
 const startSnapshot = await updateTrip(db,driver,{action:'start',tripId:id,location:gps()},routeBuilder,'test-key');
 assert.deepEqual(calls.at(-1).origin,{lat:31.95123,lng:35.90234});
 assert.equal(calls.at(-1).key,'test-key');
 let trip=(await dashboard(db,driver)).trip;
-assert.ok(Math.abs(trip.timing.startedAtMs-Date.now())<5000);
-assert.equal(trip.timing.finishedAtMs,null);
 assert.equal(trip.route.trafficSnapshot, undefined, 'traffic readings must not be stored in the database');
 assert.equal(trip.route.nextLeg, undefined);
 assert.deepEqual((await dashboard(db,driver,undefined,id,startSnapshot)).trip.route.nextLeg, startSnapshot.nextLeg);
@@ -100,7 +94,6 @@ await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'1',location:gps
 assert.equal(calls.length,callsBefore,'duplicate pickup must not request a matrix');
 const parentDash = (await dashboard(db,parent,'2',id,pickupSnapshot)).trip;
 assert.equal(parentDash.route.trafficSnapshot,undefined);
-assert.equal(parentDash.timing,undefined,'driver timestamps are not added to the parent response');
 assert.equal(parentDash.route.nextLeg,undefined);
 assert.deepEqual(parentDash.route.order.map(s=>s.id),['2']);
 assert.equal(parentDash.route.remainingOrder,undefined);
@@ -180,7 +173,6 @@ assert.deepEqual(trip.route.path,[{lat:31.97,lng:35.92},school]);
 assert.equal(trip.route.optimized.minutes,5);
 await updateTrip(db,driver,{action:'finish',tripId:id},routeBuilder,'test-key');
 assert.equal((await dashboard(db,driver)).trip.status,'done');
-assert.ok(Number.isFinite((await dashboard(db,driver)).trip.timing.finishedAtMs));
 const probesAtFinish=probeCalls;
 assert.equal((await monitorTripTraffic(db,driver,monitorBody(),options)).monitor.status,'inactive');
 assert.equal(probeCalls,probesAtFinish,'no traffic call for a completed trip');
