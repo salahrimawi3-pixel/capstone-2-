@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { ParentDashboard } from './ParentDashboard.jsx';
 import { AdminParentInbox } from './AdminParentInbox.jsx';
 import { PerformanceAnalytics } from './PerformanceAnalytics.jsx';
+import { WeeklySchedules } from './WeeklySchedules.jsx';
 import { Overview, Records, Routes } from './Admin.jsx';
 import { api, isDemo, AUTH_EXPIRED_EVENT } from './api.js';
 import { DEMO_KEY, NAVIGATION } from './data.js';
@@ -166,6 +167,7 @@ function App() {
               <Records key={view} type={view} {...props} />
             )}
             {view === 'routes' && <Routes {...props} />}
+            {view === 'schedules' && <WeeklySchedules {...props} />}
             {view === 'analytics' && <PerformanceAnalytics {...props} />}
             {view === 'parent-inbox' && <AdminParentInbox {...props} />}
             {view === 'trip' && <DriverTrip {...props} />}

@@ -137,7 +137,7 @@ export function ParentDashboard({data:initial,account}) {
     {switching?<p className="card">Loading selected trip…</p>:<>
     <div className="parent-tabs" role="group" aria-label="Parent dashboard sections">{[['today','My child'],['history','Trip history'],['requests','My requests']].map(([id,label])=><button key={id} type="button" className={tab===id?'active':''} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}</div>
     {tab==='today'&&<>
-      <div className="card parent-hero"><div><p className="mu">{trip?.date??data.today} · {afternoon?'Afternoon drop-off':'Morning pickup'}</p><h3>{child.name}</h3><p>{pickup.area??child.area}</p></div><span className="tag">{state}</span></div>
+      <div className="card parent-hero"><div><p className="mu">{trip?.date??data.today} · {afternoon?'Afternoon drop-off':'Morning pickup'}{trip?.scheduledTime?' · '+trip.scheduledTime:''}</p><h3>{child.name}</h3><p>{pickup.area??child.area}</p></div><span className="tag">{state}</span></div>
       <div className="grid g3 parent-kpis">
         <div className="card"><span className="mu">{afternoon?'Home ETA':details?.stopStatus==='PICKED_UP'?'School ETA':'Pickup ETA'}</span><div className="big">{eta==null?'—':eta+' min'}</div><small className="mu">Last route estimate</small></div>
         <div className="card"><span className="mu">Expected arrival</span><div className="big">{eta==null?'—':clock(etaAt)}</div><small className="mu">Jordan time</small></div>

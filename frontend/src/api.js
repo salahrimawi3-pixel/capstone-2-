@@ -253,6 +253,8 @@ const server = {
     if (!['students','drivers','buses','parents','schools'].includes(type)) throw new Error('Invalid record type.');
     return request(`/${type}/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
+  schedules: () => request('/admin/schedules'),
+  saveSchedule: (id,body) => request('/admin/schedules/'+encodeURIComponent(id),{method:'PATCH',body}),
   readTrip: id => request(`/trips/${encodeURIComponent(id)}`),
   deleteTrip: id => request(`/trips/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   analytics: (days, bus) => request(`/admin/analytics?days=${encodeURIComponent(days)}&bus=${encodeURIComponent(bus || '')}`),

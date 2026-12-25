@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { addBus, updateBus, removeBus, saveSchool, removeSchool, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
 import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip, regenerateRemainingRoute, validDriverLocation } from './trips.js';
+import { listSchedules, saveSchedule, materializeScheduledTrips } from './schedules.js';
 import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
 import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
 import { reportAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
@@ -102,7 +103,10 @@ export function createApp(db, config) {
   const parent = authorize('parent');
   api.get('/auth/me', (req,res)=>res.json({id:String(req.actor.id),role:req.actor.role,name:req.actor.name,expiresAt:req.session.expiresAt}));
   api.get('/dashboard', async (req, res) => {
-    const result = await db.run(tx => dashboard(tx, req.actor, req.query.childId, req.actor.role==='driver' && req.query.tripId ? identifier(req.query.tripId) : undefined, undefined, req.actor.role==='parent'?req.query.tripType:undefined));
+    const result = await db.run(async tx => {
+      await materializeScheduledTrips(tx,req.actor);
+      return dashboard(tx, req.actor, req.query.childId, req.actor.role==='driver' && req.query.tripId ? identifier(req.query.tripId) : undefined, undefined, req.actor.role==='parent'?req.query.tripType:undefined);
+    });
     res.json({ ...result, today: ammanDay() });
   });
 
@@ -113,6 +117,8 @@ export function createApp(db, config) {
     });
     res.json({ ...result, today: ammanDay() });
   };
+  api.get('/admin/schedules',admin,async(req,res)=>res.json(await db.run(tx=>listSchedules(tx))));
+  api.patch('/admin/schedules/:busId',admin,async(req,res)=>res.json(await db.run(async tx=>{await saveSchedule(tx,req.params.busId,req.body);await materializeScheduledTrips(tx,req.actor,ammanDay(),req.params.busId);return listSchedules(tx);})));
   api.post('/students', admin, adminUpdate((tx, req) => saveStudent(tx, null, req.body)));
   api.patch('/students/:id', admin, adminUpdate((tx, req) => saveStudent(tx, identifier(req.params.id), req.body)));
   api.delete('/students/:id', admin, adminUpdate((tx, req) => removeStudent(tx, identifier(req.params.id))));
