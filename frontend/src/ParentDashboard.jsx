@@ -127,35 +127,35 @@ export function ParentDashboard({data:initial,account}) {
     try{const permission=await Notification.requestPermission();setEnabled(permission==='granted');setNotice(permission==='granted'?'Device alerts enabled while this dashboard is open.':'In-app alerts remain available.');}catch{setNotice('Device alerts are unavailable. In-app alerts remain available.');}
   }
   return <div className="parent-dashboard">
-    <div className="row"><div><h2>Parent dashboard</h2><p className="mu">Your child's school transportation</p></div><Button onClick={()=>forceRefresh.current?.()}>Refresh</Button></div>
+    <div className="row"><h2>My child</h2><Button onClick={()=>forceRefresh.current?.()}>Refresh</Button></div>
     {data.children?.length>1&&<label>Student<select disabled={busy||Boolean(modal)} value={selected||child.id} onChange={e=>{setSelected(e.target.value);setModal(null);setAbsenceDate(data.today);}}>{data.children.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
     {error&&<p className="error" role="alert">{error}</p>}{notice&&<p className="banner" role="status">{notice}</p>}
     {switching?<p className="card">Loading selected student…</p>:<>
-    <div className="parent-tabs" role="group" aria-label="Parent dashboard sections">{[['today','My child'],['history','Trip history'],['requests','My requests']].map(([id,label])=><button key={id} type="button" className={tab===id?'active':''} onClick={()=>setTab(id)}>{label}</button>)}</div>
+    <div className="parent-tabs" role="group" aria-label="Parent dashboard sections">{[['today','My child'],['history','Trip history'],['requests','My requests']].map(([id,label])=><button key={id} type="button" className={tab===id?'active':''} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}</div>
     {tab==='today'&&<>
       <div className="card parent-hero"><div><p className="mu">{trip?.date??data.today} · Morning trip</p><h3>{child.name}</h3><p>{pickup.area??child.area}</p></div><span className="tag">{state}</span></div>
       <div className="grid g3 parent-kpis">
         <div className="card"><span className="mu">{details?.stopStatus==='PICKED_UP'?'School ETA':'Pickup ETA'}</span><div className="big">{eta==null?'—':eta+' min'}</div><small className="mu">Last route estimate</small></div>
         <div className="card"><span className="mu">Expected arrival</span><div className="big">{eta==null?'—':clock(etaAt)}</div><small className="mu">Jordan time</small></div>
-        <div className="card"><span className="mu">Stops before pickup</span><div className="big">{details?.stopsBefore??'—'}</div><small className="mu">Remaining pickups</small></div>
+        <div className="card"><span className="mu">Stops before pickup</span><div className="big">{details?.stopsBefore??'—'}</div></div>
       </div>
       <section className="card"><div className="row"><h3>Bus location</h3><span className={'tag '+(tracking==='live'?'ok':'sim')}>{tracking==='live'?'Live GPS':tracking==='stale'?'Last known GPS':'No recent GPS'}</span></div>
         {Number.isFinite(pickup.lat)&&Number.isFinite(pickup.lng)&&<ParentMap key={child.id+'-'+(trip?.id??'none')} child={child} pickup={pickup} school={bus?.school} location={location} tracking={tracking} tripId={trip?.id}/>}
-        <p className="mu">{location?'GPS fix: '+clock(location.timestamp)+' · ±'+Math.round(location.accuracy)+' m':'Bus marker appears only when an assigned active trip shares a recent location.'} {eta==null&&trip?.status==='active'?'Waiting for a refreshed route estimate.':''}</p>
-        <p className="mu">Updates every 15 seconds while open · last response {clock(fresh)}. Other students' addresses and pickup routes are not displayed.</p>
+        <p className="mu map-legend">{location?'Updated '+clock(location.timestamp)+' · ±'+Math.round(location.accuracy)+' m':'Waiting for the driver’s location.'} {eta==null&&trip?.status==='active'?'Waiting for a route estimate.':''}</p>
+        <details className="route-details"><summary>Tracking details</summary><p>Refreshes every 15 seconds while open. Last response {clock(fresh)}. Other students’ locations are private.</p></details>
       </section>
       <div className="grid g2">
         <section className="card"><h3>Driver & bus</h3><p><b>{driver?.name??'Not assigned'}</b></p><p>{bus?'Bus '+bus.id+' · '+bus.plate:'No bus assigned'}</p>{driver?.phone&&<a className="btn" href={'tel:'+driver.phone}>Call {driver.phone}</a>}</section>
         <section className="card"><h3>Report absence</h3><p className="mu">Before pickup, report a day your child will not use the morning bus.</p><label>Date<input type="date" value={absenceDate||data.today} min={data.today} max={maxDate} onChange={e=>setAbsenceDate(e.target.value)}/></label><Button variant="pri" disabled={already||blocked||!absenceDate||busy} onClick={()=>setModal('absence')}>{already?'Already reported':blocked?'Pickup already closed':'Report absence'}</Button>{details?.absences?.length>0&&<p className="mu">Reported dates: {details.absences.map(a=>a.date).join(', ')}</p>}</section>
       </div>
       <section className="card"><div className="row"><h3>Notifications</h3><Button variant="sm" onClick={enableNotices} disabled={enabled}>{enabled?'Device alerts enabled':'Enable device alerts'}</Button></div>
-        <p className="mu">Updates appear while the app is open. Approach alerts use the driver's recent GPS near your pickup.</p>
+        <p className="mu map-legend">Alerts work while this page is open.</p>
         <div role="status">{notifications.length?[...notifications].reverse().map(n=><div key={n.id} className="parent-notification"><b>{n.message}</b><span className="mu">{when(n.time)}</span></div>):<p className="mu">No trip alerts yet.</p>}</div>
       </section>
     </>}
     {tab==='history'&&<section className="card sc"><h3>Trip history for {child.name}</h3><p className="mu">Actual pickup and school arrival times recorded by the driver (Jordan time).</p>{history===null?<p>Loading…</p>:history.length?<Table columns={[['Date','date'],['Bus','plate'],['Status','statusText'],['Pickup','pickupText'],['School arrival','arrivalText']]} rows={history.map(h=>({...h,statusText:({DROPPED:'Arrived at school',ABSENT:'Absent / missed',REPORTED_ABSENT:'Reported absent',PICKED_UP:'Picked up'})[h.status]??h.status,pickupText:when(h.pickup),arrivalText:when(h.arrival)}))}/>:<p>No completed trips yet.</p>}</section>}
     {tab==='requests'&&<section className="card"><div className="row"><h3>Requests for {child.name}</h3><div className="actions"><Button onClick={()=>setModal('ISSUE')}>Report issue</Button><Button variant="pri" onClick={()=>setModal('LOCATION')}>Change pickup location</Button></div></div>
-      {requests===null?<p>Loading…</p>:requests.length?requests.map(r=><div className="parent-request-item" key={r.id}><div className="row"><b>{requestLabel[r.kind]}</b><span className="tag">{r.status}</span></div><p>{r.message}</p>{r.address&&<p className="mu">{r.address} · {r.lat}, {r.lng}</p>}<p className="mu">{when(r.created)}</p>{r.note&&<p><b>School response:</b> {r.note}</p>}</div>):<p>No requests submitted.</p>}</section>}
+      {requests===null?<p>Loading…</p>:requests.length?requests.map(r=><div className="parent-request-item" key={r.id}><div className="row"><b>{requestLabel[r.kind]}</b><span className="tag">{r.status}</span></div><p>{r.message}</p>{r.address&&<p className="mu">{r.address}</p>}<p className="mu">{when(r.created)}</p>{r.note&&<p><b>School response:</b> {r.note}</p>}</div>):<p>No requests submitted.</p>}</section>}
     {modal==='absence'&&<Modal title="Confirm absence" busy={busy} onClose={()=>setModal(null)}><p>{child.name} will not be picked up on {absenceDate}. This can immediately change the route; contact the school if your plans change.</p>{error&&<p className="error">{error}</p>}<div className="row modal-actions"><Button disabled={busy} onClick={()=>setModal(null)}>Cancel</Button><Button variant="pri" disabled={busy} onClick={sendAbsence}>{busy?'Reporting…':'Confirm absence'}</Button></div></Modal>}
     {['ISSUE','LOCATION'].includes(modal)&&<RequestForm child={child} kind={modal} onClose={()=>setModal(null)} onSaved={setRequests}/>}
     </>}

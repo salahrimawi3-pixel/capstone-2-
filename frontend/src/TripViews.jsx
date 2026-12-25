@@ -181,16 +181,14 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   return (
     <div className={`centered driver ${navigating ? 'driver-navigating' : ''}`}>
       <div className="row">
-        <h2>Driver · {driver.name}</h2>
+        <h2>My trip</h2>
         {!isDemo && <Button disabled={busy} onClick={reload}>Refresh trip</Button>}
       </div>
       <p className="mu">
         {bus.id} · {endsAtSchool ? school.n : "Last pickup destination"}{trip.date && ` · ${trip.date}`}
       </p>
       {data.absences?.length > 0 && <div className="banner"><b>Reported absences · {trip.date}</b><p>{data.absences.map(a=>a.name).join(', ')}. These pickups are excluded from the route.</p></div>}
-      {!navigating && <div className="banner">
-        {route.matrixSource || (isDemo ? 'Demo pickup locations and trip times are simulated.' : 'Route times are estimates.')}
-      </div>}
+      {!navigating && isDemo && <div className="banner">Demo trip · simulated estimates</div>}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -218,9 +216,9 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</button>
             <p className="mu navigation-gps-status" role="status">
               {({
-                active: 'Live driver GPS is active. Location is shared with the administrator and authorized parents during this trip.',
+                active: 'Live GPS · sharing with school and authorized parents.',
                 waiting: 'Waiting for device GPS. Allow location access.',
-                unavailable: 'GPS unavailable. Allow location access and keep the app open.',
+                unavailable: 'GPS unavailable · allow location access.',
                 inaccurate: 'GPS accuracy is too low. Waiting for a better fix.',
                 stale: 'GPS updates interrupted. Showing the last known location.',
                 paused: 'GPS tracking paused while this page is hidden.',
@@ -249,13 +247,12 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
               <input type="checkbox" checked={monitorEnabled} disabled={busy} onChange={event => setMonitorEnabled(event.target.checked)} />
               Automatic traffic monitoring
             </label>
-            <p className="mu map-legend">Checks the current pickup order every two minutes while this trip page is visible. Significant traffic delays can trigger automatic reoptimization. Extra Google API usage applies.</p>
+            <details className="route-details"><summary>Monitoring details</summary><p>Checks traffic every two minutes while open. Major delays can trigger rerouting and additional Google API requests.</p></details>
             <p className="mu" role="status">{trafficCheck ? monitorMessages[trafficCheck.status] || 'Traffic check complete.' : monitorEnabled ? 'Waiting for the next traffic check.' : 'Automatic monitoring is off.'}</p>
             {trafficCheck?.checkedAt && (
               <p className="mu map-legend">
                 Last check: {new Date(trafficCheck.checkedAt).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit' })}
-                {' · '}Current-order travel time before any reroute: {mins(trafficCheck.durationSeconds / 60)} min
-                {' · '}Estimated traffic delay: {mins(trafficCheck.trafficDelaySeconds / 60)} min
+                {' · '}Delay: {mins(trafficCheck.trafficDelaySeconds / 60)} min
                 {' · '}Checks: {trafficCheck.checks}/{trafficCheck.maxChecks}
               </p>
             )}
@@ -318,8 +315,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         )}
       </div>
       {navigating ? (
-        <div className="card spaced">
-          <p className="mu map-legend">Optional external navigation</p>
+        <div className="external-directions spaced">
           {nextTarget && <DirectionsLink destination={nextTarget} />}
         </div>
       ) : <div className="card spaced">

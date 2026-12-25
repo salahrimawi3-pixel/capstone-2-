@@ -4,7 +4,7 @@ import { AREAS, SCHOOL, TRAFFIC_LEVELS } from './data.js';
 import { DriverRouteMap } from './DriverRouteMap.jsx';
 import { PickupMap } from './PickupMap.jsx';
 import { benchmarkRouteEngine } from './routeEngine.js';
-import { RouteMap } from './RouteMap.jsx';
+import { Icon } from './Brand.jsx';
 import { Button, Metrics, Modal, Table, km, mins, percent } from './ui.jsx';
 
 const columns = {
@@ -42,19 +42,17 @@ const columns = {
 };
 
 export function Overview({ data }) {
-  const { students, drivers, buses, history, trip } = data;
+  const { students, drivers, buses, history } = data;
   const maximum = Math.max(1, ...history.map(({ km }) => km));
   return (
     <>
       <h2>Overview</h2>
-      <p className="mu">Signed in as Administrator</p>
       <Metrics
         items={[
           ['Total students', students.length],
           ['Registered drivers', drivers.length],
-          ['Available buses', buses.length],
-          ['Active trips', trip?.status === 'active' ? 1 : 0],
-          ['Trip history', history.length],
+          ['Registered buses', buses.length],
+          ['Saved trips', history.length],
         ]}
       />
       <div className="grid g2 spaced">
@@ -74,22 +72,9 @@ export function Overview({ data }) {
             </div>
           ))}
         </div>
-        <div className="card">
-          <h3>Version status</h3>
-          <p>
-            <span className="tag ok">Working</span> Students, drivers, buses, optimizer, trip checklist
-          </p>
-          {isDemo && (
-            <p>
-              <span className="tag sim">Simulated</span> Traffic, ETA and parent notifications
-            </p>
-          )}
-          <p>
-            <span className="tag">Planned</span> Parent notifications and multi-bus assignment
-          </p>
-          <p>
-            <span className="tag">Data source</span> {isDemo ? 'Browser demo data' : 'Connected API'}
-          </p>
+        <div className="card sc">
+          <h3>Recent trips</h3>
+          {history.length ? <Table columns={columns.history.filter(([label])=>['Date','Bus','Stops','Km','Status'].includes(label))} rows={history.slice(0,5)}/> : <p className="mu">No trips saved yet.</p>}
         </div>
       </div>
     </>
@@ -216,7 +201,7 @@ export function Records({ type, data, onSaved, notify }) {
   return <>
     <div className="row"><h2>{title}</h2><Button variant="pri" onClick={() => setEditor({ type })} disabled={blocked}>+ Add {type === 'buses' ? 'bus' : type.slice(0, -1)}</Button></div>
     {blocked && <p className="mu">Add a bus and a parent account before registering a student.</p>}
-    <p><input aria-label={`Search ${type}`} placeholder={`Search ${type}`} value={query} onChange={event => setQuery(event.target.value)} /></p>
+    <p><input aria-label={`Search ${type}`} className="record-search" placeholder={`Search ${type}`} value={query} onChange={event => setQuery(event.target.value)} /></p>
     <div className="card sc">
       {rows.length ? <Table columns={columns[type]} rows={rows} actions={row => <div className="actions">
         <Button variant="sm" onClick={() => setEditor({ type, row })}>Edit</Button>
@@ -260,12 +245,7 @@ function RouteComparison({ route, onSave, saved, busy }) {
         Distance saved: <b>{km(manual.km - optimized.km)} km</b> ({km(distance)}%)
         <br />
         Time saved: <b>{mins(manual.minutes - optimized.minutes)} min</b> ({km(time)}%)
-        <br />
-        Average improvement: <b>{km((distance + time) / 2)}%</b>{' '}
-        <span className="tag sim">Estimate</span>
-      </p>
-      <p className="mu">
-        Project targets are ≥10% on distance and time. This comparison is a route estimate.
+        <span className="estimate-note">Estimated savings</span>
       </p>
       <Button variant="pri" onClick={onSave} disabled={busy || saved}>
         {saved ? 'Trip saved' : 'Save & assign trip'}
@@ -405,16 +385,12 @@ export function Routes({ data, onSaved, notify }) {
 
   return (
     <>
-      <h2>Trips &amp; route optimization</h2>
+      <h2>Trips &amp; routes</h2>
       {editingTrip && <div className="banner row"><span>Editing trip #{editingTrip.id} · {editingTrip.date}. Change selected students, generate, then save.</span><Button disabled={busy} onClick={() => { setEditingTrip(null); invalidate(); }}>Cancel edit</Button></div>}
-      <div className="banner">
-        {usesOptimizer
-          ? 'FastAPI routing uses road-network estimates when available. The trip ends at the last pickup.'
-          : isDemo ? 'Demo timings use simulated traffic. The trip ends at school.'
-          : 'Travel times are estimates.'}
-      </div>
+      {(usesOptimizer || isDemo) && <div className="banner">{usesOptimizer?'Route ends at the last pickup.':'Demo · simulated traffic'}</div>}
       <div className="grid g2">
-        <div className="card">
+        <div className="card plan-card">
+          <h3>{editingTrip?'Edit trip':'Plan a trip'}</h3>
           <label htmlFor="school">Destination</label>
           <input id="school" value={usesOptimizer ? "Last pickup" : bus?.school?.n ?? SCHOOL.n} disabled />
           <label htmlFor="plan-bus">Bus</label>
@@ -464,9 +440,8 @@ export function Routes({ data, onSaved, notify }) {
             ))}
           </select>
           </>}
-          <p className="mu">
-            Students · {selected.length} selected{bus && ` / ${bus.cap} seats`}
-          </p>
+          <div className="row student-selection-title"><strong>Students</strong><span className="mu">{selected.length} selected{bus && ` / ${bus.cap} seats`}</span></div>
+          <div className="student-selection">
           {!students.length && <p className="mu">No students are assigned to this bus.</p>}
           {students.map((student) => (
             <label className="check" key={student.id}>
@@ -483,15 +458,16 @@ export function Routes({ data, onSaved, notify }) {
                   invalidate();
                 }}
               />{' '}
-              {student.name} <span className="mu">· {student.area}{absent.includes(student.id)?' · Reported absent':''}</span>
+              <span className="student-selection-info"><strong>{student.name}</strong><small className="mu">{student.area}{absent.includes(student.id)?' · Reported absent':''}</small></span>
             </label>
           ))}
+          </div>
           <p className="actions">
             <Button variant="pri" onClick={() => generate()} disabled={busy || !selected.length}>
-              Generate Optimized Route
+              Generate route
             </Button>
             {isDemo && !usesOptimizer && <Button disabled={busy || !route} onClick={() => generate(true)}>
-              Recalculate Route
+              Recalculate route
             </Button>}
             {usesOptimizer && <Button disabled={busy || selected.length < 5} onClick={runBenchmark}>
               Run benchmark
@@ -508,20 +484,20 @@ export function Routes({ data, onSaved, notify }) {
             </p>
           )}
         </div>
-        <div className="card">
-          {!route && <p className="mu">Generate a route to see the map, stops and comparison.</p>}
+        <div className="card plan-map-card">
+          <h3>Route map</h3>
           {route ? (
             <>
-              <div className="actions">
+              <div className="actions map-tabs">
                 <button className="btn" aria-pressed={mode === 'optimized'} onClick={() => { setMode('optimized'); setFocusedId(null); }}>Optimized</button>
                 {route.manual.order && <button className="btn" aria-pressed={mode === 'manual'} onClick={() => { setMode('manual'); setFocusedId(null); }}>Manual</button>}
               </div>
               {route.encodedPolyline && mode === 'optimized'
                 ? <DriverRouteMap route={route} focusedId={focusedId} onSelect={setFocusedId} />
                 : <PickupMap route={route} mode={mode} focusedId={focusedId} onSelect={setFocusedId} />}
-              <p className="mu map-legend">{route.matrixSource || 'Estimated travel times'} · {mode === 'manual' ? 'Manual order' : 'Optimized order'}</p>
+              <details className="route-details"><summary>Route details</summary><p>{route.matrixSource || 'Estimated travel times'} · {mode === 'manual' ? 'Manual order' : 'Optimized order'}</p></details>
             </>
-          ) : <RouteMap students={selected} />}
+          ) : <div className="plan-map-placeholder"><Icon name="routes" size={38}/><strong>No route generated</strong><span>Select students and generate a route to see the road map.</span></div>}
         </div>
       </div>
       {route && (
@@ -536,10 +512,10 @@ export function Routes({ data, onSaved, notify }) {
           />
           <div className="grid g2 spaced">
             <div className="card">
-              <h3>Visiting order</h3>
+              <h3>Pickup order</h3>
               {order.map((student, i) => (
                 <button key={student.id} className="btn route-stop-button" aria-pressed={focusedId === student.id} onClick={() => setFocusedId(student.id)}>
-                  {i + 1}. {student.name} · {student.area}
+                  <span className="num">{i+1}</span><span className="route-stop-info"><strong>{student.name}</strong><small className="mu">{student.area}</small></span>
                 </button>
               ))}
             </div>

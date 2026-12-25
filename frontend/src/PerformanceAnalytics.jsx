@@ -139,11 +139,11 @@ function FleetSection() {
   const buses = useMemo(() => agedFleet(snapshot, now - receivedAt), [snapshot, now, receivedAt]);
   const active = buses.filter(bus => bus.tripId != null);
   return <section className="card analytics-section">
-    <div className="row"><div><h3>Live fleet tracking</h3><p className="mu">All registered active buses · updates every 15 seconds while this page is open</p></div><Button onClick={() => refreshRef.current?.()}>Refresh</Button></div>
+    <div className="row"><div><h3>Live fleet tracking</h3><p className="mu">Updates every 15 seconds while open</p></div><Button onClick={() => refreshRef.current?.()}>Refresh</Button></div>
     <div className="fleet-summary">
       <span><strong>{buses.length}</strong> buses</span><span><strong>{active.length}</strong> active trips</span><span><strong>{buses.filter(bus => bus.tracking === 'live').length}</strong> GPS live</span><span><strong>{active.reduce((n, bus) => n + bus.picked, 0)}</strong> picked up</span>
     </div>
-    {receivedAt > 0 && <p className="mu fleet-timestamp">Last fleet response: {clock(receivedAt)}</p>}
+    {receivedAt > 0 && <p className="mu fleet-timestamp">Updated: {clock(receivedAt)}</p>}
     {error && <p className="error" role="alert">Fleet connection: {error}. Older fixes will be marked stale.</p>}
     <div className="fleet-layout">
       <FleetMap buses={buses} selected={selected} onSelect={setSelected} />
@@ -156,11 +156,11 @@ function FleetSection() {
           {bus.tripId && <><span className="fleet-progress"><span style={{ width: Math.min(100, bus.total ? bus.picked / bus.total * 100 : 0) + '%' }}/></span>
             <span>{bus.picked}/{bus.total} picked up · {bus.pending} pending</span></>}
           {bus.location && <small className="mu">Fix {clock(bus.location.timestamp)} · ±{Math.round(bus.location.accuracy)} m</small>}
-          {!bus.location && <small className="mu">No current location to show on the map.</small>}
+          {!bus.location && <small className="mu">No recent GPS location</small>}
         </button>)}
       </div>
     </div>
-    <p className="mu">Only location fixes from active driver trips are shown. An inactive bus is listed but its position is not guessed. GPS pauses if the driver closes or backgrounds the trip page.</p>
+    <details className="route-details"><summary>Tracking details</summary><p>Locations are shown only for active trips. Tracking pauses when the driver’s page is closed or in the background.</p></details>
   </section>;
 }
 
@@ -196,7 +196,7 @@ export function PerformanceAnalytics({ data }) {
   const totals = summarizeAnalytics(trips);
   const has = totals.comparable > 0;
   return <div className="analytics-page">
-    <div className="row"><div><h2>Performance analytics</h2><p className="mu">Route efficiency, trip outcomes and live fleet monitoring</p></div></div>
+    <div className="row"><h2>Performance analytics</h2></div>
     <FleetSection />
     <section className="card analytics-section">
       <div className="row analytics-filter-row"><div><h3>Optimization results</h3><p className="mu">{report ? `${report.from} – ${report.to} · ${totals.comparable}/${totals.count} comparable plans` : 'Saved full-trip plans'}</p></div>
@@ -214,13 +214,9 @@ export function PerformanceAnalytics({ data }) {
           <Stat label="Completed trips" value={totals.completed} note={totals.count + ' trips in selected period'}/>
         </div>
         {has ? <div className="grid g2"><CompareBars label="Total planned travel time" manual={totals.manualSeconds} optimized={totals.optimizedSeconds} format={duration}/><CompareBars label="Total planned road distance" manual={totals.manualMeters} optimized={totals.optimizedMeters} format={distance}/></div> :
-          <p className="mu">Generate and save a new optimized trip to collect a matched manual-versus-optimized comparison. Older trips without a saved comparison are excluded from savings.</p>}
-        <p className="mu">Comparisons use the same original full-trip plan and manual baseline, before pickups and reroutes. They are calculations, not measured fuel or driving savings.</p>
-        <div className="grid g3 analytics-kpis">
-          <Stat label="Completed-trip pickups" value={`${totals.completedStops}/${totals.scheduledStops}`} note="Picked up / scheduled"/>
-          <Stat label="Automatic traffic monitoring" value={totals.trafficChecks} note={totals.trafficReroutes + ' reoptimization attempts'}/>
-          <Stat label="Wrong-turn route requests" value={totals.navigationRequests} note="Reserved attempts, including failures"/>
-        </div>
+          <p className="mu">Save an optimized trip to see estimated savings.</p>}
+        <p className="mu">Estimated savings compare the original planned routes before pickups and reroutes.</p>
+        <div className="analytics-summary"><span>Completed-trip pickups <strong>{totals.completedStops}/{totals.scheduledStops}</strong></span><details className="route-details"><summary>Routing activity</summary><p>{totals.trafficChecks} traffic checks · {totals.trafficReroutes} reoptimization attempts · {totals.navigationRequests} wrong-turn requests (including failed attempts)</p></details></div>
         <h3 className="spaced">Trip performance</h3>
         <div className="sc">{trips.length ? <Table columns={[
           ['Trip', 'id'], ['Date', 'date'], ['Bus', 'bus'], ['Status', 'status'], ['Stops', 'stops'],

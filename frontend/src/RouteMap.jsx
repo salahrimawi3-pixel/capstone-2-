@@ -1,7 +1,4 @@
-import { Fragment } from 'react';
 import { DEPOT, SCHOOL } from './data.js';
-
-const roads = Array.from({ length: 7 }, (_, index) => index + 1);
 
 function trafficColor(factor) {
   if (!Number.isFinite(factor)) return 'var(--blue)';
@@ -29,22 +26,7 @@ export function RouteMap({ route, students = [], hideStudentNames = false }) {
       aria-label="Schematic map of the Amman school bus route"
     >
       <rect width="600" height="400" fill="var(--mapbg)" />
-      {roads.map((i) => (
-        <Fragment key={i}>
-          <path
-            d={`M0 ${i * 50}Q300 ${i * 50 + (i % 2 ? 22 : -22)} 600 ${i * 50 - 12}`}
-            stroke="var(--road)"
-            strokeWidth={i % 3 ? 2 : 5}
-            fill="none"
-          />
-          <path
-            d={`M${i * 75} 0Q${i * 75 + 20} 200 ${i * 75 - 14} 400`}
-            stroke="var(--road)"
-            strokeWidth="2"
-            fill="none"
-          />
-        </Fragment>
-      ))}
+      <text x="18" y="24" fontSize="11" fill="var(--mu)" fontWeight="600">{route ? 'Schematic route' : 'Pickup locations · schematic'}</text>
       {route
         ? points
             .slice(1)

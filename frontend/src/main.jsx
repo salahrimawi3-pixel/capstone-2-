@@ -7,6 +7,7 @@ import { Overview, Records, Routes } from './Admin.jsx';
 import { api, isDemo, AUTH_EXPIRED_EVENT } from './api.js';
 import { DEMO_KEY, NAVIGATION } from './data.js';
 import { Landing, Login } from './PublicPages.jsx';
+import { Brand, Icon } from './Brand.jsx';
 import { DriverTrip, ParentTrip } from './TripViews.jsx';
 import { readPreference, writePreference, viewKey } from './sessionNavigation.js';
 import { retainNavigationSnapshot } from './liveNavigation.js';
@@ -22,6 +23,7 @@ function App() {
   const [data, setData] = useState(null);
   const [message, setMessage] = useState(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   function go(next) {
     setPage(next);
@@ -34,7 +36,7 @@ function App() {
 
   function clearSession(next='login') {
     sessionRef.current=null;
-    setSession(null);setData(null);setView('');setPage(next);
+    setSession(null);setData(null);setView('');setPage(next);setMenuOpen(false);
   }
 
   function loadDashboard(user,dashboard) {
@@ -115,7 +117,7 @@ function App() {
   async function signedIn(user) {
     const dashboard = await api.dashboard(user.role);
     loadDashboard(user,dashboard);
-    notify(`Signed in as ${user.name}`);
+
   }
 
   async function signOut() {
@@ -146,26 +148,18 @@ function App() {
       {page === 'login' && <Login onBack={() => go('landing')} onSignedIn={signedIn} />}
       {page === 'dashboard' && session && data && NAVIGATION[session.role] && (
         <div className="app">
-          <nav className="side" aria-label="Dashboard">
-            <b>▲ SmartRoute</b>
-            {NAVIGATION[session.role].map(([id, label]) => (
-              <button
-                type="button"
-                key={id}
-                className={view === id ? 'on' : ''}
-                aria-current={view === id ? 'page' : undefined}
-                onClick={() => {
-                  setView(id);
-                  window.scrollTo(0, 0);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-            <button type="button" onClick={signOut} disabled={signingOut}>
-              Sign out
-            </button>
-          </nav>
+          <aside className="side">
+            <div className="side-header"><Brand/><button className="mobile-menu" type="button" aria-label={menuOpen?'Close navigation':'Open navigation'} aria-expanded={menuOpen} aria-controls="dashboard-navigation" onClick={()=>setMenuOpen(v=>!v)}><Icon name={menuOpen?'close':'menu'} size={24}/></button></div>
+            <div className={`side-content ${menuOpen?'menu-open':''}`} id="dashboard-navigation">
+              <nav aria-label="Dashboard" className="side-nav">
+                {NAVIGATION[session.role].map(([id,label])=>(
+                  <button type="button" key={id} className={view===id?'on':''} aria-current={view===id?'page':undefined} onClick={()=>{setView(id);setMenuOpen(false);window.scrollTo(0,0);}}><Icon name={id} size={19}/><span>{label}</span></button>
+                ))}
+              </nav>
+              <div className="side-account"><div className="account-avatar" aria-hidden="true">{(session.name||session.role).trim().slice(0,1).toUpperCase()}</div><div className="account-details"><strong>{session.name}</strong><span>{session.role==='admin'?'Administrator':session.role==='driver'?'Driver':'Parent'}</span></div></div>
+              <button className="sign-out" type="button" onClick={signOut} disabled={signingOut}><Icon name="logout" size={19}/><span>{signingOut?'Signing out…':'Sign out'}</span></button>
+            </div>
+          </aside>
           <main className="main">
             {view === 'overview' && <Overview data={data} />}
             {['students', 'drivers', 'buses', 'parents'].includes(view) && (

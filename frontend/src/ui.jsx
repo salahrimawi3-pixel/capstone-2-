@@ -38,7 +38,7 @@ export function Table({ columns, rows, actions }) {
         {rows.map((row) => (
           <tr key={row.id}>
             {columns.map(([, key]) => (
-              <td key={key}>{row[key]}</td>
+              <td key={key}>{key==='status' && typeof row[key]==='string' ? <span className={'table-status '+(['COMPLETED','DONE','FINISHED','ARRIVED','APPROVED','RESOLVED'].includes(row[key].toUpperCase())?'good':['ACTIVE','IN_PROGRESS','PLANNED','PENDING'].includes(row[key].toUpperCase())?'pending':['CANCELLED','REJECTED','ABSENT'].includes(row[key].toUpperCase())?'muted':'')}>{row[key].replaceAll('_',' ').replace(/\b\w+/g,word=>word[0].toUpperCase()+word.slice(1).toLowerCase())}</span> : row[key] ?? '—'}</td>
             ))}
             {actions && <td>{actions(row)}</td>}
           </tr>

@@ -83,16 +83,15 @@ function NavigationEstimate({ leg, shape, progress, liveStatus, liveLocation }) 
     : '—';
   const minutes = seconds == null ? '—' : seconds > 0 && seconds < 60 ? '<1' : Math.ceil(seconds / 60);
   const distanceText = meters == null ? '—' : meters < 1000 ? String(Math.round(meters / 10) * 10) : (meters / 1000).toFixed(1);
-  const guidance = !shape ? 'Road segment unavailable. Regenerate the route while safely parked.'
-    : offRoute ? 'Off the planned road. Progress paused; automatic rerouting requires reliable moving GPS.'
-    : liveStatus === 'active' && progress?.state === 'inaccurate' ? 'GPS accuracy is too low for road matching. Last estimate shown.'
-    : matched ? 'Estimated from the last traffic-aware route and your GPS progress.'
-    : 'Last calculated estimate. Waiting for accurate GPS.';
+  const guidance = !shape ? 'Route unavailable. Regenerate when safely parked.'
+    : offRoute ? 'Off route · waiting to reroute.'
+    : progress?.state === 'inaccurate' ? 'Low GPS accuracy · last estimate shown.'
+    : matched ? '' : 'Waiting for GPS · last estimate shown.';
   return (
     <div className="navigation-estimate">
       <div className="navigation-estimate-grid">
         <div className="navigation-eta">
-          <span className="mu">To next stop</span>
+          <span className="mu">Est. to next stop</span>
           <strong>{minutes}<small>{seconds != null ? ' min' : ''}</small></strong>
         </div>
         <div>
@@ -104,7 +103,7 @@ function NavigationEstimate({ leg, shape, progress, liveStatus, liveLocation }) 
           <strong className="navigation-arrival">{arrival}</strong>
         </div>
       </div>
-      <p className={offRoute ? 'navigation-warning' : 'mu map-legend'} role="status">{guidance}</p>
+      {guidance && <p className={offRoute ? 'navigation-warning' : 'mu map-legend'} role="status">{guidance}</p>}
     </div>
   );
 }
@@ -570,11 +569,12 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       </div>
       {navigation ? (
         <NavigationEstimate leg={leg} shape={shape} progress={progress} liveStatus={liveStatus} liveLocation={liveLocation} />
-      ) : <p className="mu map-legend" role="status">
-        {status === 'loading' ? 'Loading Google Maps…' : encodedPolyline
-          ? `Road route · ${startMarker}: ${startLabel} · S: School`
-          : `Pickup locations connected in order · ${startMarker}: ${startLabel} · S: School`}
-      </p>}
+      ) : status === 'loading' ? <p className="mu map-legend" role="status">Loading map…</p> : (
+        <div className="route-map-meta">
+          {!encodedPolyline && <span className="mu">Pickup preview · not road directions</span>}
+          <details className="route-details"><summary>Map key</summary><p>{startMarker}: {startLabel}{route.endsAtSchool!==false?' · S: School':''}{encodedPolyline&&!hasTraffic?' · Traffic colors unavailable':''}</p></details>
+        </div>
+      )}
       {navigation && rerouteMessage && <p className="navigation-reroute-status" role="status">{rerouteMessage}
         {Number.isInteger(rerouteStatus?.count) && ` · ${rerouteStatus.count}/3 automatic requests`}</p>}
       {fullscreen && navigation && tripError && <p className="navigation-warning" role="alert">{tripError}</p>}
@@ -584,7 +584,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
           {busy ? 'Updating…' : targetId == null ? 'Finish at school' : 'Confirm pickup'}
         </button>
       </div>}
-      {status === 'ready' && encodedPolyline && (!navigation || shape) && (
+      {status === 'ready' && encodedPolyline && hasTraffic && (!navigation || shape) && (
         <TrafficLegend navigation={navigation} hasTraffic={hasTraffic} trafficSnapshot={trafficSnapshot} />
       )}
     </div>
@@ -592,27 +592,13 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
 }
 
 function TrafficLegend({ navigation, hasTraffic, trafficSnapshot }) {
-  const content = (
-        <div className="mu map-legend">
-          {hasTraffic ? <>
-            <div className="row" style={{ justifyContent: 'flex-start', gap: '6px 14px' }}>
-              {[
-                ['NORMAL', 'Normal traffic'], ['SLOW', 'Slow traffic'],
-                ['TRAFFIC_JAM', 'Traffic delays'], ['UNKNOWN', 'No traffic data'],
-              ].map(([speed, label]) => (
-                <span key={speed} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span aria-hidden="true" style={{ width: 16, height: 4, borderRadius: 3, background: trafficColors[speed] }} />
-                  {label}
-                </span>
-              ))}
-            </div>
-            {!navigation && <p>Google traffic at route calculation{trafficSnapshot?.calculatedAt &&
-              ` · ${new Date(trafficSnapshot.calculatedAt).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit' })}`}.
-              {' '}Generate or regenerate the route to refresh traffic colors.</p>}
-            {navigation && <p>Traffic colors from the last route calculation.</p>}
-          </> : <p>Traffic colors unavailable for this view. The blue line shows the route only.</p>}
-        </div>
-  );
+  if (!hasTraffic) return null;
+  const content = <div className="traffic-key">
+    {[
+      ['NORMAL', 'Normal'], ['SLOW', 'Slow'], ['TRAFFIC_JAM', 'Heavy'], ['UNKNOWN', 'No data'],
+    ].map(([speed,label])=><span key={speed}><i aria-hidden="true" style={{background:trafficColors[speed]}}/>{label}</span>)}
+    <span className="traffic-key-time">At {trafficSnapshot?.calculatedAt ? new Date(trafficSnapshot.calculatedAt).toLocaleTimeString('en-JO',{timeZone:'Asia/Amman',hour:'2-digit',minute:'2-digit'}) : 'last calculation'}</span>
+  </div>;
   return navigation ? <details className="navigation-traffic-key"><summary>Traffic colors</summary>{content}</details> : content;
 }
 
