@@ -156,20 +156,19 @@ export async function addBus(db, body) {
     { plate, school, cap, driver });
 }
 
-const currentDay=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Amman',year:'numeric',month:'2-digit',day:'2-digit'}).format();
 async function noOpenStudentTrip(db, id) {
   const row = await first(db, `SELECT t.TRIP_ID FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID = t.TRIP_ID
-    WHERE x.STUDENT_ID = :id AND (t.STATUS='IN_PROGRESS' OR (t.STATUS='PLANNED' AND t.TRIP_DATE>=TO_DATE(:today, 'YYYY-MM-DD'))) FETCH FIRST 1 ROW ONLY`, { id,today:currentDay() });
+    WHERE x.STUDENT_ID = :id AND t.STATUS IN ('PLANNED','IN_PROGRESS') FETCH FIRST 1 ROW ONLY`, { id });
   expect(!row, 'Student belongs to a planned or active trip. Cancel the plan or finish the trip first.', 409);
 }
 
 async function noOpenBusTrip(db, id) {
-  expect(!await first(db, "SELECT TRIP_ID FROM TRIPS WHERE BUS_ID = :id AND (STATUS='IN_PROGRESS' OR (STATUS='PLANNED' AND TRIP_DATE>=TO_DATE(:today, 'YYYY-MM-DD'))) FETCH FIRST 1 ROW ONLY", { id,today:currentDay() }),
+  expect(!await first(db, "SELECT TRIP_ID FROM TRIPS WHERE BUS_ID = :id AND STATUS IN ('PLANNED','IN_PROGRESS') FETCH FIRST 1 ROW ONLY", { id }),
     'Bus has a planned or active trip. Cancel the plan or finish the trip first.', 409);
 }
 
 async function noOpenDriverTrip(db, id) {
-  expect(!await first(db, "SELECT TRIP_ID FROM TRIPS WHERE DRIVER_ID = :id AND (STATUS='IN_PROGRESS' OR (STATUS='PLANNED' AND TRIP_DATE>=TO_DATE(:today, 'YYYY-MM-DD'))) FETCH FIRST 1 ROW ONLY", { id,today:currentDay() }),
+  expect(!await first(db, "SELECT TRIP_ID FROM TRIPS WHERE DRIVER_ID = :id AND STATUS IN ('PLANNED','IN_PROGRESS') FETCH FIRST 1 ROW ONLY", { id }),
     'Driver has a planned or active trip. Cancel the plan or finish the trip first.', 409);
 }
 

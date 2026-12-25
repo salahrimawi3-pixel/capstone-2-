@@ -35,7 +35,6 @@ const columns = {
     ['ID', 'id'],
     ['Date', 'date'],
     ['Trip type','typeLabel'],
-    ['Departure','scheduledTime'],
     ['Bus', 'bus'],
     ['Stops', 'stops'],
     ['Km', 'km'],
@@ -66,7 +65,7 @@ export function Overview({ data }) {
             {isDemo && <span className="tag sim">Sample data</span>}
           </div>
           {history.length === 0 && <p className="mu">Saved trips will appear here.</p>}
-          {[...history].filter(h=>h.km!=null).reverse().map((item) => (
+          {[...history].reverse().map((item) => (
             <div className="chart-row" key={item.id}>
               {item.date} · {item.type==='AFTERNOON'?'Afternoon':'Morning'}: {item.km}
               <div
@@ -78,7 +77,7 @@ export function Overview({ data }) {
         </div>
         <div className="card sc">
           <h3>Recent trips</h3>
-          {history.length ? <Table columns={columns.history.filter(([label])=>['Date','Trip type','Bus','Stops','Km','Status'].includes(label))} rows={history.slice(0,5).map(h=>({...h,km:h.km??'—',typeLabel:h.type==='AFTERNOON'?'Afternoon':'Morning'}))}/> : <p className="mu">No trips saved yet.</p>}
+          {history.length ? <Table columns={columns.history.filter(([label])=>['Date','Trip type','Bus','Stops','Km','Status'].includes(label))} rows={history.slice(0,5).map(h=>({...h,typeLabel:h.type==='AFTERNOON'?'Afternoon':'Morning'}))}/> : <p className="mu">No trips saved yet.</p>}
         </div>
       </div>
     </>
@@ -564,7 +563,7 @@ export function Routes({ data, onSaved, notify }) {
       <div className="card sc spaced">
         <h3>Previous trips</h3>
         {data.history.length ? (
-          <Table columns={columns.history} rows={data.history.map(h=>({...h,km:h.km??'—',min:h.min??'—',scheduledTime:h.scheduledTime??'—',typeLabel:h.type==='AFTERNOON'?'Afternoon':'Morning'}))} actions={!isDemo ? row => <div className="actions">
+          <Table columns={columns.history} rows={data.history.map(h=>({...h,typeLabel:h.type==='AFTERNOON'?'Afternoon':'Morning'}))} actions={!isDemo ? row => <div className="actions">
             <Button variant="sm" disabled={busy} onClick={() => openTrip(row)}>View</Button>
             {row.status === 'PLANNED' && row.date >= data.today && <Button variant="sm" disabled={busy} onClick={() => openTrip(row, true)}>Edit</Button>}
             {row.status === 'PLANNED' && <Button variant="sm dng" disabled={busy} onClick={() => { setManagementError(''); setDeleteTrip(row); }}>Delete</Button>}

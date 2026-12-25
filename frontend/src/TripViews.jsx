@@ -6,7 +6,6 @@ import { RouteMap } from './RouteMap.jsx';
 import { nextPickup, isFreshLocation } from './liveNavigation.js';
 import { useFleetPublisher } from './useFleetPublisher.js';
 import { useLiveDriverLocation } from './useLiveDriverLocation.js';
-import { Icon } from './Brand.jsx';
 import { Button, Modal, Stop, km, mins } from './ui.jsx';
 
 const statuses = { idle: 'Not started', active: 'In progress', done: 'Finished' };
@@ -88,7 +87,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           if (!cancelled) setTrafficCheck({ status: 'unavailable' });
         } finally {
           working.current = false;
-          setBusy(false);
+          if (!cancelled) setBusy(false);
         }
       } finally {
         if (!cancelled) timer = setTimeout(tick, checkIntervalMs);
@@ -102,7 +101,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   // Listen for parent absences and server-side route changes without requesting
   // Google routes or remounting the current navigation map.
   useEffect(() => {
-    if (isDemo) return;
+    if (isDemo || !tripId) return;
     let stopped = false;
     let timer;
     async function tick() {
@@ -126,25 +125,18 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     catch (failure) { if(failure.status===404) await refresh().catch(e=>setError(e.message)); else setError(failure.message); }
     finally { working.current = false; setBusy(false); }
   }
-  async function chooseTrip(id) {
-    if(working.current)return;
-    working.current=true;setBusy(true);setError('');
-    try{await refresh(undefined,id||undefined);}catch(failure){setError(failure.message);}
-    finally{working.current=false;setBusy(false);}
-  }
-  const history=!isDemo&&data.recentTrips?.length>0&&tripStatus!=='active'&&<details className="card spaced"><summary>Trip history</summary><div className="driver-history">{data.recentTrips.map(t=><button key={t.id} type="button" className="btn" disabled={busy} onClick={()=>chooseTrip(t.id)}>{t.date} · {t.type==='AFTERNOON'?'Afternoon drop-off':'Morning pickup'}</button>)}</div></details>;
   const selector=!isDemo && <label className="driver-trip-selector">Assigned trip
-    <select value={tripId??''} disabled={busy||tripStatus==='active'} onChange={e=>chooseTrip(e.target.value)}>
-      {!data.availableTrips?.some(t=>t.id===tripId)&&<option value={tripId??''}>{tripId?'Completed trip':'No upcoming trips assigned'}</option>}
-      {(data.availableTrips??[]).map(t=><option key={t.id} value={t.id}>{t.date}{t.time?' · '+t.time:''} · {t.type==='AFTERNOON'?'Afternoon drop-off':'Morning pickup'} · {statuses[t.status]}</option>)}
+    <select value={tripId??''} disabled={busy||tripStatus==='active'} onChange={async e=>{setBusy(true);setError('');working.current=true;try{await refresh(undefined,e.target.value);}catch(failure){setError(failure.message);}finally{setBusy(false);working.current=false;}}}>
+      {!data.availableTrips?.some(t=>t.id===tripId)&&<option value={tripId??''}>{tripId?'Previous trip':'Choose a trip'}</option>}
+      {(data.availableTrips??[]).map(t=><option key={t.id} value={t.id}>{t.date} · {t.type==='AFTERNOON'?'Afternoon drop-off':'Morning pickup'} · {statuses[t.status]}</option>)}
     </select>
   </label>;
-  if (!driver || !bus || !trip?.route) return <div className="centered driver"><h2>My trip</h2><div className="card">
+  if (!driver || !bus || !trip?.route) return <div className="card">
     {selector}
-    <p>No upcoming trips assigned.</p>
+    <p>No trip is assigned.</p>
     <Button disabled={busy} onClick={reload}>Refresh trip</Button>
     {error && <p className="error" role="alert">{error}</p>}
-  </div>{history}</div>;
+  </div>;
   const { route, status, pickedUpIds } = trip;
   const endsAtSchool = route.endsAtSchool !== false;
   const school = route.school ?? SCHOOL;
@@ -176,13 +168,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     setError('');
     try {
       const needsLocation = !isDemo && ['start', 'pickup', 'dropoff', 'reroute'].includes(action);
-      // For stop confirmations request a fresh device reading first. Fall back only
-      // to a recent watch fix; the server can also use a validated recent fleet fix.
-      let location;
-      if(needsLocation){
-        location=(afternoon||trip.route.deferred)?await currentDriverLocation():await recentLocation();
-        if(!isFreshLocation(location)&&isFreshLocation(gps.latest.current))location=gps.latest.current;
-      }
+      const location = needsLocation ? await recentLocation() : undefined;
       onSaved(await api.updateTrip(action, studentId, trip.id, location, afternoon && boarding));
       setTrafficCheck(null);
       if (action === 'start' || action === 'reset') setMonitorEnabled(true);
@@ -212,7 +198,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         {!isDemo && <Button disabled={busy} onClick={reload}>Refresh trip</Button>}
       </div>
       <p className="mu">
-        Bus {bus.id} · {afternoon?'Afternoon drop-off': 'Morning pickup'} · {school.n}{trip.date && ` · ${trip.date}`}{trip.scheduledTime&&` · ${trip.scheduledTime}`}
+        Bus {bus.id} · {afternoon?'Afternoon drop-off': 'Morning pickup'} · {school.n}{trip.date && ` · ${trip.date}`}
       </p>
       {selector}
       {data.absences?.length > 0 && <div className="banner"><b>Reported absences · {trip.date}</b><p>{data.absences.map(a=>a.name).join(', ')}. These students are excluded from the route.</p></div>}
@@ -224,7 +210,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
       )}
       <div className={navigating ? 'card navigation-card' : 'card'}>
         {navigating && <div className="navigation-destination">
-          <div className="navigation-destination-icon" aria-hidden="true"><Icon name={next?'home':'schools'} size={28}/></div>
+          <div className="navigation-destination-icon" aria-hidden="true">{next ? count + 1 : 'S'}</div>
           <div className="navigation-destination-text">
             <span className="mu">{next ? `Next ${actionLabel} · ${count + 1} of ${route.order.length}` : 'Final stop · School'}</span>
             <h3>{next?.name ?? school.n}</h3>
@@ -232,9 +218,9 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           </div>
           <span className="navigation-pickup-count">{count}/{route.order.length} {afternoon?'dropped off':'picked up'}</span>
         </div>}
-        {route.deferred?<div className="schedule-route-wait"><Icon name="routes" size={32}/><b>Ready for departure</b><p className="mu">Traffic-aware route and ETA will be calculated when you start.</p></div>:afternoon&&status==='active'&&!next?<div className="dropoff-complete"><Icon name="home" size={34}/><h3>All drop-offs confirmed</h3><p>Every listed student has been dropped off. Finish the trip to save its history.</p><Button variant="pri" className="full" disabled={busy} onClick={()=>update('finish')}>Finish afternoon trip</Button></div>:<DriverRouteMap route={route} navigation={navigating} nextTarget={navigating ? nextTarget : undefined}
+        <DriverRouteMap route={route} navigation={navigating} nextTarget={navigating ? nextTarget : undefined}
           liveLocation={gps.location} liveStatus={gps.status} tripId={tripId} busy={busy} tripError={error}
-          onNavigationReroute={rerouteNavigation} onConfirmStop={() => update(next ? stopAction : 'finish', next?.id)} />}
+          onNavigationReroute={rerouteNavigation} onConfirmStop={() => update(next ? stopAction : 'finish', next?.id)} />
         {navigating && (
           <>
             <div className="navigation-action-row">
@@ -258,11 +244,11 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         <div className="grid driver-stats">
           <div>
             <span className="mu">{status === 'active' ? 'Remaining distance (last plan)' : 'Distance'}</span>
-            <div className="big">{route.deferred?'—':km(route.optimized.km)+' km'}</div>
+            <div className="big">{km(route.optimized.km)} km</div>
           </div>
           <div>
             <span className="mu">{status === 'active' ? 'Remaining duration (last plan)' : 'Duration'}</span>
-            <div className="big">{route.deferred?'—':mins(route.optimized.minutes)+' min'}</div>
+            <div className="big">{mins(route.optimized.minutes)} min</div>
           </div>
           <div>
             <span className="mu">Status</span>
@@ -320,7 +306,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             </Button>
           </p>
         )}
-        {status === 'active' && !afternoon && (!navigating || next) && (
+        {status === 'active' && (afternoon ? !next : (!navigating || next)) && (
           <p>
             <Button
               variant={navigating ? '' : 'pri'}
@@ -337,8 +323,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         )}
         {status === 'done' && (
           <p>
-            <Button className="full" disabled={busy} onClick={() => isDemo?update('reset'):chooseTrip()}>
-              {isDemo?'Start new trip':data.availableTrips?.length?'Go to next trip':'Back to upcoming trips'}
+            <Button className="full" disabled={busy} onClick={() => isDemo?update('reset'):refresh()}>
+              {isDemo?'Start new trip':'Choose next trip'}
             </Button>
           </p>
         )}
@@ -376,7 +362,6 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         })}
         {endsAtSchool && <Stop number="S" student={{ name: school.n, area: 'School drop-off' }} />}
       </div>}
-      {history}
       {confirmFinish && (
         <Modal
           title="Finish trip?"

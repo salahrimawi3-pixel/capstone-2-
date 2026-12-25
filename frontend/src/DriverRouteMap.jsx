@@ -61,15 +61,6 @@ function point({ lat, lng }) {
   return { lat, lng };
 }
 
-function homeMarker() {
-  const node=document.createElement('div');
-  node.className='home-map-marker';
-  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width','20');svg.setAttribute('height','20');svg.setAttribute('aria-hidden','true');
-  const shape=document.createElementNS('http://www.w3.org/2000/svg','path');
-  shape.setAttribute('d','m3 10 9-7 9 7v11h-6v-7H9v7H3z');shape.setAttribute('fill','none');shape.setAttribute('stroke','white');shape.setAttribute('stroke-width','2');shape.setAttribute('stroke-linejoin','round');
-  svg.append(shape);node.append(svg);return node;
-}
 function maneuverSymbol(maneuver) {
   if (!maneuver) return '•';
   if (maneuver.includes('ROUNDABOUT')) return '⟳';
@@ -349,7 +340,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       const bounds = new LatLngBounds();
       geometry.forEach((position) => bounds.extend(position));
       const stops = navigation ? (nextTarget ? [{
-        position: nextTarget, label: nextTarget.id == null ? 'S' : 'HOME',
+        position: nextTarget, label: nextTarget.id == null ? 'S' : '1',
         title: nextTarget.name ?? nextTarget.n ?? 'School drop-off',
         color: nextTarget.id == null ? '#0f766e' : '#2563eb',
       }] : []) : [
@@ -365,7 +356,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       markers = stops.map(({ position, label, title, color }) => {
         const coordinates = point(position);
         bounds.extend(coordinates);
-        const pin = label==='HOME'?homeMarker():new PinElement({
+        const pin = new PinElement({
           glyphText: label,
           glyphColor: '#fff',
           background: color,
