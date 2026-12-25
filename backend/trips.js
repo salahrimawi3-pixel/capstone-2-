@@ -1,8 +1,10 @@
 import { buses, drivers, expect, first, identifier, parents, schools, students } from './records.js';
+import { evaluateTraffic, MAX_AUTOMATIC_CHECKS } from './trafficMonitor.js';
 
 const status = { PLANNED: 'idle', IN_PROGRESS: 'active', COMPLETED: 'done' };
 const minutes = seconds => (seconds ?? 0) / 60;
 const km = meters => (meters ?? 0) / 1000;
+const storedAlgorithm = route => route.optimization?.method === 'exact' ? 'EXACT_SEARCH' : 'TWO_OPT';
 const validPoint = point => Number.isFinite(point?.lat) && Number.isFinite(point?.lng) &&
   point.lat >= 29 && point.lat <= 33.5 && point.lng >= 34.8 && point.lng <= 39.4;
 const startLabels = {
@@ -191,12 +193,12 @@ export async function savePlan(db, plan) {
     await db.execute('DELETE FROM TRIP_STOPS WHERE TRIP_ID = :trip', { trip });
   }
   const routeId = await db.insert(`INSERT INTO BUS_ROUTES
-    (TRIP_ID, VERSION, REASON, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, PLAN_KEY, MATRIX_SOURCE,
+    (TRIP_ID, VERSION, REASON, ALGORITHM, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, PLAN_KEY, MATRIX_SOURCE,
      START_LATITUDE, START_LONGITUDE, START_SOURCE)
-    VALUES (:trip, :version, :reason, :meters, :seconds, :polyline, :key, :source, :startLat, :startLng, 'school')`,
+    VALUES (:trip, :version, :reason, :algorithm, :meters, :seconds, :polyline, :key, :source, :startLat, :startLng, 'school')`,
   { trip, version, key: plan.id, reason: existing ? 'ADMIN' : 'INITIAL', meters: Math.round(route.optimized.km * 1000),
     seconds: Math.round(route.optimized.minutes * 60), polyline: route.encodedPolyline ?? null, source: route.matrixSource,
-    startLat: bus.school.lat, startLng: bus.school.lng }, 'ROUTE_ID');
+    startLat: bus.school.lat, startLng: bus.school.lng, algorithm: storedAlgorithm(route) }, 'ROUTE_ID');
   const baselineOrder = new Map(route.manual.order.map((stop, i) => [stop.id, i + 1]));
   for (const [i, stop] of route.order.entries()) {
     const student = Number(stop.id);
@@ -212,7 +214,7 @@ export async function savePlan(db, plan) {
   return trip;
 }
 
-async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, location, pickedStudentId) {
+async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, location, pickedStudentId, reason = 'OFF_ROUTE') {
   const trip = await first(db, `SELECT BUS_ID, CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id FOR UPDATE`, { id: tripId });
   const bus = (await buses(db, trip.BUS_ID))[0];
   expect(bus?.school, 'The bus school location is missing.', 409);
@@ -241,10 +243,10 @@ async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, locat
   const version = Number(trip.CURRENT_ROUTE_VERSION) + 1;
   await db.execute("UPDATE BUS_ROUTES SET STATUS = 'REPLACED' WHERE TRIP_ID = :id AND STATUS = 'ACTIVE'", { id: tripId });
   const routeId = await db.insert(`INSERT INTO BUS_ROUTES
-    (TRIP_ID, VERSION, REASON, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE,
+    (TRIP_ID, VERSION, REASON, ALGORITHM, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE,
      START_LATITUDE, START_LONGITUDE, START_SOURCE)
-    VALUES (:trip, :version, 'OFF_ROUTE', :meters, :seconds, :polyline, :source, :startLat, :startLng, :startSource)`,
-  { trip: tripId, version, meters: Math.round(route.optimized.km * 1000),
+    VALUES (:trip, :version, :reason, :algorithm, :meters, :seconds, :polyline, :source, :startLat, :startLng, :startSource)`,
+  { trip: tripId, version, reason, algorithm: storedAlgorithm(route), meters: Math.round(route.optimized.km * 1000),
     seconds: Math.round(route.optimized.minutes * 60), polyline: route.encodedPolyline ?? null,
     source: route.matrixSource, startLat: start.lat, startLng: start.lng, startSource }, 'ROUTE_ID');
   for (const [index, stop] of route.order.entries()) {
@@ -253,6 +255,68 @@ async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, locat
   }
   await db.execute('UPDATE TRIPS SET CURRENT_ROUTE_VERSION = :version WHERE TRIP_ID = :id', { version, id: tripId });
   return { tripId, version, encodedPolyline: route.encodedPolyline, trafficSnapshot: route.trafficSnapshot };
+}
+
+export async function monitorTripTraffic(db, actor, body, { monitor, checkRoute, buildRoute, googleKey, now = Date.now }) {
+  expect(actor.role === 'driver', 'This action is unavailable to your role.', 403);
+  const id = identifier(body.tripId);
+  // Same trip lock as manual pickup/start/finish prevents stale automatic updates.
+  const row = await first(db, `SELECT * FROM TRIPS
+    WHERE TRIP_ID = :id AND DRIVER_ID = :driver FOR UPDATE`, { id, driver: actor.id });
+  expect(row, 'Assigned trip not found.', 404);
+  if (row.STATUS !== 'IN_PROGRESS') return { monitor: { status: 'inactive' }, refresh: true };
+  if (Number(body.version) !== Number(row.CURRENT_ROUTE_VERSION)) return { monitor: { status: 'route_changed' }, refresh: true };
+  if (!googleKey) return { monitor: { status: 'not_configured' } };
+  if (!validDriverLocation(body.location, now())) return { monitor: { status: 'gps_unavailable' } };
+
+  const plan = await first(db, `SELECT TOTAL_DURATION_S, EXTRACT(EPOCH FROM (LOCALTIMESTAMP - CREATED_AT)) AS AGE_SECONDS
+    FROM BUS_ROUTES WHERE TRIP_ID = :id AND VERSION = :version`, { id, version: row.CURRENT_ROUTE_VERSION });
+  if (!plan || !Number.isFinite(Number(plan.AGE_SECONDS)) || !Number.isFinite(Number(plan.TOTAL_DURATION_S))) {
+    return { monitor: { status: 'unavailable' } };
+  }
+  const planReadAt = now();
+  const bus = (await buses(db, row.BUS_ID))[0];
+  const trip = await loadTrip(db, row, bus);
+  if (!trip || !validPoint(bus.school) || !trip.route.remainingOrder.every(validPoint)) return { monitor: { status: 'unavailable' } };
+
+  const permit = monitor.begin(`${id}:${String(row.STARTED_AT)}`, now(), {
+    checks: Number(row.TRAFFIC_CHECK_COUNT), lastCheckAt: Number(row.TRAFFIC_LAST_CHECK_MS),
+    reroutes: Number(row.TRAFFIC_REROUTE_COUNT), lastRerouteAt: Number(row.TRAFFIC_LAST_REROUTE_MS),
+  });
+  if (permit.status !== 'allowed') return { monitor: { status: permit.status } };
+  await db.execute(`UPDATE TRIPS SET TRAFFIC_CHECK_COUNT = :count, TRAFFIC_LAST_CHECK_MS = :last WHERE TRIP_ID = :id`,
+    { count: permit.run.checks, last: permit.run.lastCheckAt, id });
+  const origin = { lat: body.location.lat, lng: body.location.lng };
+  const usage = { checks: permit.run.checks, maxChecks: MAX_AUTOMATIC_CHECKS };
+  let probe;
+  try {
+    probe = await checkRoute(origin, bus.school, trip.route.remainingOrder, googleKey);
+  } catch {
+    return { monitor: { status: 'unavailable', ...usage } };
+  }
+  const elapsedCheckSeconds = Math.max(0, (now() - planReadAt) / 1000);
+  const evaluation = evaluateTraffic(probe, Number(plan.TOTAL_DURATION_S), Number(plan.AGE_SECONDS) + elapsedCheckSeconds);
+  const info = { ...probe, ...evaluation, ...usage, status: 'checked' };
+  if (!evaluation.shouldReroute) return { monitor: info };
+  if (!validDriverLocation(body.location, now()) || !monitor.reserveReroute(permit.run, now())) {
+    return { monitor: { ...info, status: 'delay_detected' } };
+  }
+  await db.execute(`UPDATE TRIPS SET TRAFFIC_REROUTE_COUNT = :count, TRAFFIC_LAST_REROUTE_MS = :last WHERE TRIP_ID = :id`,
+    { count: permit.run.reroutes, last: permit.run.lastRerouteAt, id });
+  // Reuse the existing regeneration flow so only pending stops are optimized,
+  // route versions and ETAs are saved, and the correct GPS origin is retained.
+  let buildError = false;
+  const checkedBuilder = async (...args) => {
+    try { return await buildRoute(...args); }
+    catch (error) { buildError = true; throw error; }
+  };
+  try {
+    const freshRoute = await regenerateRemainingRoute(db, id, checkedBuilder, googleKey, body.location, undefined, 'TRAFFIC_DELAY');
+    return { monitor: { ...info, status: 'rerouted' }, freshRoute, refresh: true };
+  } catch (error) {
+    if (!buildError) throw error; // Database errors must roll back, not partially save a route.
+    return { monitor: { ...info, status: 'reroute_failed' } };
+  }
 }
 
 export async function updateTrip(db, actor, body, buildRoute, googleKey) {
@@ -268,7 +332,9 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
   expect(row, 'Assigned trip not found.', 404);
   if (action === 'start') {
     expect(row.STATUS === 'PLANNED' && row.DAY === ammanDay(), 'Only a planned trip scheduled for today can start.', 409);
-    await db.execute("UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = LOCALTIMESTAMP WHERE TRIP_ID = :id", { id });
+    await db.execute(`UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = LOCALTIMESTAMP,
+      TRAFFIC_CHECK_COUNT = 0, TRAFFIC_LAST_CHECK_MS = 0, TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0
+      WHERE TRIP_ID = :id`, { id });
     return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
   } else if (action === 'pickup') {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip first.', 409);
@@ -297,7 +363,8 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     await db.execute("UPDATE TRIP_STOPS SET STATUS = 'PENDING', ACTUAL_TIME = NULL WHERE TRIP_ID = :id", { id });
     await db.execute("UPDATE BUS_ROUTES SET STATUS = CASE WHEN VERSION = (SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id) THEN 'ACTIVE' ELSE 'REPLACED' END WHERE TRIP_ID = :id", { id });
     await db.execute(`UPDATE TRIPS SET STATUS = 'PLANNED', TRIP_DATE = TO_DATE(:today, 'YYYY-MM-DD'),
-      STARTED_AT = NULL, FINISHED_AT = NULL WHERE TRIP_ID = :id`, { today, id });
+      STARTED_AT = NULL, FINISHED_AT = NULL, TRAFFIC_CHECK_COUNT = 0, TRAFFIC_LAST_CHECK_MS = 0,
+      TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0 WHERE TRIP_ID = :id`, { today, id });
     return regenerateRemainingRoute(db, id, buildRoute, googleKey);
   } else expect(false, 'Unknown trip action.');
 }

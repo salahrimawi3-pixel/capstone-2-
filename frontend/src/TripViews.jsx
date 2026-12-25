@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, isDemo } from './api.js';
 import { SCHOOL } from './data.js';
 import { DirectionsLink, DriverRouteMap } from './DriverRouteMap.jsx';
@@ -6,6 +6,20 @@ import { RouteMap } from './RouteMap.jsx';
 import { Button, Modal, Stop, km, mins } from './ui.jsx';
 
 const statuses = { idle: 'Not started', active: 'In progress', done: 'Finished' };
+const checkIntervalMs = 120_000; // Matches the backend rate limit.
+const monitorMessages = {
+  checked: 'Current pickup order retained.',
+  rerouted: 'Route reoptimized automatically after a significant delay.',
+  delay_detected: 'Delay detected. Automatic reroute is paused by the cooldown or GPS requirement.',
+  reroute_failed: 'Delay detected, but route recalculation failed. Current route retained.',
+  gps_unavailable: 'Waiting for an accurate GPS location. No traffic request made.',
+  unavailable: 'Traffic check unavailable. Current route retained.',
+  not_configured: 'Google Routes is not configured.',
+  inactive: 'Trip is no longer active.',
+  route_changed: 'Route changed. Trip refreshed.',
+  cooldown: 'Waiting for the next allowed traffic check.',
+  limit: 'Automatic traffic-check limit reached for this trip. Manual regeneration remains available.',
+};
 
 // Read the driver's device position only when a trip action needs a new route.
 function currentDriverLocation() {
@@ -28,13 +42,56 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmFinish, setConfirmFinish] = useState(false);
+  const [monitorEnabled, setMonitorEnabled] = useState(true);
+  const [trafficCheck, setTrafficCheck] = useState(null);
+  const working = useRef(false);
   const { driver, bus, trip } = data;
+
+  const tripId = trip?.id;
+  const routeVersion = trip?.route?.version;
+  const tripStatus = trip?.status;
+  useEffect(() => {
+    if (isDemo || !driver || !bus || !tripId || tripStatus !== 'active' || !monitorEnabled) return;
+    let cancelled = false;
+    let timer;
+    async function tick() {
+      try {
+        if (cancelled || document.hidden || working.current) return;
+        const location = await currentDriverLocation();
+        // Manual actions take priority while the automatic GPS reading is pending.
+        if (cancelled || document.hidden || working.current) return;
+        if (!location) { setTrafficCheck({ status: 'gps_unavailable' }); return; }
+        working.current = true;
+        setBusy(true);
+        try {
+          const result = await api.checkTraffic(tripId, routeVersion, location);
+          if (cancelled) return;
+          setTrafficCheck(result.monitor);
+          if (result.dashboard) onSaved(result.dashboard);
+          if (['limit', 'not_configured', 'inactive'].includes(result.monitor.status)) setMonitorEnabled(false);
+        } catch {
+          if (!cancelled) setTrafficCheck({ status: 'unavailable' });
+        } finally {
+          working.current = false;
+          if (!cancelled) setBusy(false);
+        }
+      } finally {
+        if (!cancelled) timer = setTimeout(tick, checkIntervalMs);
+      }
+    }
+    // No immediate duplicate request after starting, picking up, or rerouting.
+    timer = setTimeout(tick, checkIntervalMs);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [tripId, tripStatus, routeVersion, monitorEnabled, onSaved, Boolean(driver), Boolean(bus)]);
+
   async function reload() {
+    if (working.current) return;
+    working.current = true;
     setBusy(true);
     setError('');
     try { await refresh(); }
     catch (failure) { setError(failure.message); }
-    finally { setBusy(false); }
+    finally { working.current = false; setBusy(false); }
   }
   if (!driver || !bus || !trip?.route) return <div className="card">
     <p>No trip is assigned.</p>
@@ -49,13 +106,16 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const next = route.order[nextIndex];
 
   async function update(action, studentId) {
-    if (busy) return;
+    if (working.current) return;
+    working.current = true;
     setBusy(true);
     setError('');
     try {
       const needsLocation = !isDemo && ['start', 'pickup', 'reroute'].includes(action);
       const location = needsLocation ? await currentDriverLocation() : undefined;
       onSaved(await api.updateTrip(action, studentId, trip.id, location));
+      setTrafficCheck(null);
+      if (action === 'start' || action === 'reset') setMonitorEnabled(true);
       setConfirmFinish(false);
       notify(
         {
@@ -69,6 +129,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     } catch (failure) {
       setError(failure.message);
     } finally {
+      working.current = false;
       setBusy(false);
     }
   }
@@ -95,7 +156,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         {!isDemo && status === 'active' && (
           <p className="mu">
             Route start: {route.startLabel || 'Last calculated starting point'}.
-            {' '}Estimates refresh when you pick up a student or regenerate the route.
+            {' '}Route geometry and colors refresh on pickup or regeneration, including automatic reroutes.
             {route.startSource !== 'gps' && ' GPS unavailable or inaccurate; allow location access and regenerate while safely parked.'}
           </p>
         )}
@@ -113,6 +174,24 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             <div className="big status">{statuses[status]}</div>
           </div>
         </div>
+        {!isDemo && status === 'active' && (
+          <div className="next-stop">
+            <label className="check">
+              <input type="checkbox" checked={monitorEnabled} disabled={busy} onChange={event => setMonitorEnabled(event.target.checked)} />
+              Automatic traffic monitoring
+            </label>
+            <p className="mu map-legend">Checks the current pickup order every two minutes while this trip page is visible. Significant traffic delays can trigger automatic reoptimization. Extra Google API usage applies.</p>
+            <p className="mu" role="status">{trafficCheck ? monitorMessages[trafficCheck.status] || 'Traffic check complete.' : monitorEnabled ? 'Waiting for the next traffic check.' : 'Automatic monitoring is off.'}</p>
+            {trafficCheck?.checkedAt && (
+              <p className="mu map-legend">
+                Last check: {new Date(trafficCheck.checkedAt).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit' })}
+                {' · '}Current-order travel time before any reroute: {mins(trafficCheck.durationSeconds / 60)} min
+                {' · '}Estimated traffic delay: {mins(trafficCheck.trafficDelaySeconds / 60)} min
+                {' · '}Checks: {trafficCheck.checks}/{trafficCheck.maxChecks}
+              </p>
+            )}
+          </div>
+        )}
         {status === 'idle' && (
           <p>
             <Button

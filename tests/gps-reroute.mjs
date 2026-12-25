@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { ammanDay, dashboard, savePlan, updateTrip, validDriverLocation } from '../backend/trips.js';
+import { ammanDay, dashboard, savePlan, updateTrip, validDriverLocation, monitorTripTraffic } from '../backend/trips.js';
+import { createTrafficMonitor, TRAFFIC_CHECK_INTERVAL_MS } from '../backend/trafficMonitor.js';
 
 const sqlite = new DatabaseSync(':memory:');
 // Minimal relational fixture with the columns used by the production trip code.
@@ -13,11 +14,12 @@ CREATE TABLE STUDENTS (STUDENT_ID INTEGER PRIMARY KEY, NAME TEXT, BUS_ID INTEGER
 CREATE TABLE STUDENT_LOCATIONS (LOCATION_ID INTEGER PRIMARY KEY, STUDENT_ID INTEGER, ADDRESS TEXT, LABEL TEXT, LATITUDE REAL, LONGITUDE REAL, IS_DEFAULT INTEGER);
 CREATE TABLE STUDENT_GUARDIANS (STUDENT_ID INTEGER, USER_ID INTEGER);
 CREATE TABLE TRIPS (TRIP_ID INTEGER PRIMARY KEY, BUS_ID INTEGER, DRIVER_ID INTEGER, SCHOOL_ID INTEGER, TRIP_TYPE TEXT, TRIP_DATE TEXT,
-  BASELINE_DISTANCE_M INTEGER, BASELINE_DURATION_S INTEGER, CURRENT_ROUTE_VERSION INTEGER, STATUS TEXT DEFAULT 'PLANNED', STARTED_AT TEXT, FINISHED_AT TEXT);
+  BASELINE_DISTANCE_M INTEGER, BASELINE_DURATION_S INTEGER, CURRENT_ROUTE_VERSION INTEGER, STATUS TEXT DEFAULT 'PLANNED', STARTED_AT TEXT, FINISHED_AT TEXT,
+  TRAFFIC_CHECK_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_CHECK_MS INTEGER DEFAULT 0, TRAFFIC_REROUTE_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_REROUTE_MS INTEGER DEFAULT 0);
 CREATE TABLE TRIP_STOPS (TRIP_ID INTEGER, STOP_ORDER INTEGER, BASELINE_ORDER INTEGER, STUDENT_ID INTEGER, LATITUDE REAL, LONGITUDE REAL, ADDRESS TEXT,
   ETA_OFFSET_SECONDS INTEGER, STATUS TEXT DEFAULT 'PENDING', ACTUAL_TIME TEXT, PRIMARY KEY (TRIP_ID, STOP_ORDER));
 CREATE TABLE BUS_ROUTES (ROUTE_ID INTEGER PRIMARY KEY, TRIP_ID INTEGER, VERSION INTEGER, REASON TEXT, TOTAL_DISTANCE_M INTEGER, TOTAL_DURATION_S INTEGER,
-  POLYLINE TEXT, PLAN_KEY TEXT, MATRIX_SOURCE TEXT, STATUS TEXT DEFAULT 'ACTIVE', START_LATITUDE REAL, START_LONGITUDE REAL, START_SOURCE TEXT,
+  POLYLINE TEXT, PLAN_KEY TEXT, MATRIX_SOURCE TEXT, ALGORITHM TEXT DEFAULT 'TWO_OPT', STATUS TEXT DEFAULT 'ACTIVE', START_LATITUDE REAL, START_LONGITUDE REAL, START_SOURCE TEXT,
   UNIQUE(TRIP_ID, VERSION));
 CREATE TABLE BUS_ROUTE_STOPS (ROUTE_ID INTEGER, STOP_POSITION INTEGER, STUDENT_ID INTEGER, PRIMARY KEY(ROUTE_ID, STOP_POSITION));
 INSERT INTO USERS (USER_ID, NAME, USER_ROLE) VALUES (1, 'Driver', 'driver'), (2, 'Parent', 'parent');
@@ -31,6 +33,7 @@ const sql = q => q.replace(/\s+FOR UPDATE\b/g, '')
   .replace(/FETCH FIRST (\d+) ROWS? ONLY/g, 'LIMIT $1')
   .replace(/::integer/g, '')
   .replace(/TO_(DATE|CHAR)\(([^,]+), 'YYYY-MM-DD'\)/g, '$2')
+  .replace(/EXTRACT\(EPOCH FROM \(LOCALTIMESTAMP - CREATED_AT\)\)/g, '300') // fixture: stored route is five minutes old
   .replace(/LOCALTIMESTAMP/g, 'CURRENT_TIMESTAMP');
 const db = {
   rows: async (q, binds={}) => sqlite.prepare(sql(q)).all(binds),
@@ -46,6 +49,7 @@ async function routeBuilder(origin, destination, remaining, key) {
   const summary = { order:remaining, path:[origin,...remaining,destination],
     km:remaining.length+1, minutes:(remaining.length+1)*5, arrivalMinutes:remaining.map((_,i)=>(i+1)*5), segments:[] };
   return { order:remaining, path:summary.path, manual:summary, optimized:summary, matrixSource:'Mock Google',
+    optimization: { method: 'exact', evaluated: 6 },
     encodedPolyline: `mock-polyline-${calls.length}`, trafficSnapshot: {
       intervals: [{ endPolylinePointIndex: 1, speed: 'SLOW' }], calculatedAt: new Date().toISOString(),
     } };
@@ -59,6 +63,7 @@ assert.equal(validDriverLocation(gps(0,0)), false);
 const route = await routeBuilder(school,school,stops);
 const id = await savePlan(db,{bus:{id:'1',driverId:1,schoolId:1,school},day:ammanDay(),route,id:'plan'});
 assert.equal((await dashboard(db,driver)).trip.route.startSource,'school');
+assert.equal(sqlite.prepare('SELECT ALGORITHM FROM BUS_ROUTES WHERE TRIP_ID = ?').get(id).ALGORITHM,'EXACT_SEARCH');
 const startSnapshot = await updateTrip(db,driver,{action:'start',tripId:id,location:gps()},routeBuilder,'test-key');
 assert.deepEqual(calls.at(-1).origin,{lat:31.95123,lng:35.90234});
 assert.equal(calls.at(-1).key,'test-key');
@@ -89,6 +94,60 @@ assert.equal(parentDash.route.startSource,undefined);
 assert.equal(parentDash.route.startLabel,undefined);
 assert.deepEqual(parentDash.route.path[0],school);
 assert.deepEqual(parentDash.route.optimized.arrivalMinutes,[5]);
+
+// Driver-only monitoring checks the currently persisted pending order from accurate GPS.
+let clock = Date.now();
+let probeCalls = 0;
+let probeDuration = 600;
+let probeStatic = 570;
+const monitor = createTrafficMonitor();
+const checkRoute = async (origin, destination, remaining, key) => {
+  probeCalls++;
+  assert.deepEqual(origin, {lat:31.95123,lng:35.90234});
+  assert.equal(destination.n, 'School');
+  assert.deepEqual(remaining.map(s=>s.id), ['2','3']);
+  assert.equal(key, 'test-key');
+  return { durationSeconds: probeDuration, staticSeconds: probeStatic, checkedAt: new Date(clock).toISOString() };
+};
+const options = { monitor, checkRoute, buildRoute:routeBuilder, googleKey:'test-key', now:()=>clock };
+const monitorBody = () => ({tripId:id,version:trip.route.version,location:{...gps(),timestamp:clock}});
+await assert.rejects(monitorTripTraffic(db,parent,monitorBody(),options), /unavailable to your role/);
+await assert.rejects(monitorTripTraffic(db,{id:99,role:'driver'},monitorBody(),options), /Assigned trip not found/);
+assert.equal((await monitorTripTraffic(db,driver,{...monitorBody(),location:null},options)).monitor.status,'gps_unavailable');
+assert.equal((await monitorTripTraffic(db,driver,{...monitorBody(),version:0},options)).monitor.status,'route_changed');
+assert.equal(probeCalls,0);
+const beforeMonitor = calls.length;
+assert.equal((await monitorTripTraffic(db,driver,monitorBody(),options)).monitor.status,'checked');
+assert.equal(calls.length,beforeMonitor,'normal traffic must not calculate a matrix');
+assert.equal((await monitorTripTraffic(db,driver,monitorBody(),options)).monitor.status,'cooldown');
+assert.equal((await monitorTripTraffic(db,driver,monitorBody(),{...options,monitor:createTrafficMonitor()})).monitor.status,'cooldown','persisted counter survives restart');
+assert.equal(probeCalls,1);
+clock += TRAFFIC_CHECK_INTERVAL_MS;
+probeDuration = 1050; probeStatic = 650;
+const automatic = await monitorTripTraffic(db,driver,monitorBody(),options);
+assert.equal(automatic.monitor.status,'rerouted');
+assert.equal(calls.length,beforeMonitor+1);
+assert.deepEqual(calls.at(-1).remaining.map(s=>s.id),['2','3']);
+trip=(await dashboard(db,driver,undefined,id,automatic.freshRoute)).trip;
+assert.equal(trip.route.version, automatic.freshRoute.version);
+assert.deepEqual(trip.route.trafficSnapshot, automatic.freshRoute.trafficSnapshot);
+assert.equal(sqlite.prepare('SELECT REASON FROM BUS_ROUTES WHERE ROUTE_ID = ?').get(Number(trip.route.id)).REASON,'TRAFFIC_DELAY');
+assert.equal(sqlite.prepare('SELECT ALGORITHM FROM BUS_ROUTES WHERE ROUTE_ID = ?').get(Number(trip.route.id)).ALGORITHM,'EXACT_SEARCH');
+clock += TRAFFIC_CHECK_INTERVAL_MS;
+assert.equal((await monitorTripTraffic(db,driver,monitorBody(),{...options,monitor:createTrafficMonitor()})).monitor.status,'delay_detected');
+assert.equal(calls.length,beforeMonitor+1,'automatic reroute cooldown must prevent repeated matrix charges');
+assert.equal(sqlite.prepare('SELECT TRAFFIC_CHECK_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).TRAFFIC_CHECK_COUNT,3);
+assert.equal(sqlite.prepare('SELECT TRAFFIC_REROUTE_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).TRAFFIC_REROUTE_COUNT,1);
+clock += TRAFFIC_CHECK_INTERVAL_MS;
+const failedProbe = await monitorTripTraffic(db,driver,monitorBody(),{...options,checkRoute:async()=>{throw new Error('Google unavailable');}});
+assert.equal(failedProbe.monitor.status,'unavailable');
+assert.equal(sqlite.prepare('SELECT TRAFFIC_CHECK_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).TRAFFIC_CHECK_COUNT,4);
+clock += 600_000;
+const failedReroute = await monitorTripTraffic(db,driver,monitorBody(),{...options,buildRoute:async()=>{throw new Error('Matrix unavailable');}});
+assert.equal(failedReroute.monitor.status,'reroute_failed');
+assert.equal((await dashboard(db,driver)).trip.route.version,trip.route.version,'failed reroute must leave the current route intact');
+assert.equal(sqlite.prepare('SELECT TRAFFIC_REROUTE_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).TRAFFIC_REROUTE_COUNT,2);
+
 await updateTrip(db,driver,{action:'reroute',tripId:id},routeBuilder,'test-key');
 trip=(await dashboard(db,driver)).trip;
 assert.equal(trip.route.startSource,'pickup');
@@ -105,9 +164,13 @@ assert.deepEqual(trip.route.path,[{lat:31.97,lng:35.92},school]);
 assert.equal(trip.route.optimized.minutes,5);
 await updateTrip(db,driver,{action:'finish',tripId:id},routeBuilder,'test-key');
 assert.equal((await dashboard(db,driver)).trip.status,'done');
+const probesAtFinish=probeCalls;
+assert.equal((await monitorTripTraffic(db,driver,monitorBody(),options)).monitor.status,'inactive');
+assert.equal(probeCalls,probesAtFinish,'no traffic call for a completed trip');
 await updateTrip(db,driver,{action:'reset',tripId:id},routeBuilder,'test-key');
 trip=(await dashboard(db,driver)).trip;
 assert.equal(trip.route.startSource,'school');
 assert.equal(trip.route.remainingOrder.length,3);
-console.log('PASS: GPS origin, route version persistence, remaining pickup list, refreshed ETAs, parent privacy, duplicate pickup suppression, fallback, school drop-off, finish/reset.');
+assert.equal(sqlite.prepare('SELECT TRAFFIC_CHECK_COUNT FROM TRIPS WHERE TRIP_ID = ?').get(id).TRAFFIC_CHECK_COUNT,0);
+console.log('PASS: GPS origin, route version persistence, remaining pickups, parent privacy, automatic monitoring, persisted limits, reroute failure handling, school drop-off, finish/reset.');
 sqlite.close();

@@ -210,6 +210,8 @@ const server = {
     }),
   updateTrip: (action, studentId, tripId, location) =>
     request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId, location } }),
+  checkTraffic: (tripId, version, location) =>
+    request('/driver/trip/traffic', { method: 'POST', body: { tripId, version, location } }),
 };
 
 export const api = isDemo ? demo : server;

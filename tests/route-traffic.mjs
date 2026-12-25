@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildRoute } from '../backend/routing.js';
+import { buildRoute, checkOrderedRouteTraffic } from '../backend/routing.js';
 import { routeTrafficSegments, trafficColors } from '../frontend/src/trafficPolyline.js';
 
 const points = [0, 1, 2, 3, 4, 5];
@@ -31,6 +31,11 @@ globalThis.fetch = async (url, options) => {
     }))));
   }
   assert.ok(url.endsWith('directions/v2:computeRoutes'));
+  if (!body.extraComputations) {
+    assert.equal(body.routingPreference, 'TRAFFIC_AWARE_OPTIMAL');
+    assert.equal(options.headers['X-Goog-FieldMask'], 'routes.duration,routes.staticDuration,routes.distanceMeters');
+    return Response.json({ routes: [{ duration: '900s', staticDuration: '600.5s', distanceMeters: 1234 }] });
+  }
   assert.deepEqual(body.extraComputations, ['TRAFFIC_ON_POLYLINE']);
   assert.equal(body.travelMode, 'DRIVE');
   assert.equal(body.routingPreference, 'TRAFFIC_AWARE');
@@ -57,6 +62,11 @@ try {
   const offline = await buildRoute(school, school, [stop]);
   assert.equal(requests.length, 0);
   assert.equal(offline.trafficSnapshot, undefined);
+  const probe = await checkOrderedRouteTraffic(school, school, [stop], 'mock-key');
+  assert.equal(requests.length, 1, 'traffic check uses one route request, no matrix or colored polyline');
+  assert.equal(probe.durationSeconds, 900);
+  assert.equal(probe.staticSeconds, 600.5);
+  assert.equal(probe.distanceMeters, 1234);
 } finally {
   globalThis.fetch = originalFetch;
 }

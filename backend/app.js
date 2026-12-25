@@ -3,8 +3,9 @@ import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { addBus, expect, first, identifier, saveStudent, text } from './records.js';
-import { ammanDay, dashboard, planInputs, savePlan, updateTrip } from './trips.js';
-import { buildRoute } from './routing.js';
+import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic } from './trips.js';
+import { buildRoute, checkOrderedRouteTraffic } from './routing.js';
+import { createTrafficMonitor } from './trafficMonitor.js';
 
 const sessionCall = (req, action) => new Promise((resolve, reject) =>
   req.session[action](error => error ? reject(error) : resolve()));
@@ -12,6 +13,7 @@ const sessionCall = (req, action) => new Promise((resolve, reject) =>
 export function createApp(db, config) {
   const app = express();
   const plans = new Map();
+  const trafficMonitor = createTrafficMonitor();
   const planLifetime = 20 * 60 * 1000;
   app.disable('x-powered-by');
   if (config.trustProxy) app.set('trust proxy', 1);
@@ -148,6 +150,18 @@ export function createApp(db, config) {
       return dashboard(tx, req.actor, undefined, identifier(req.body.tripId), freshRoute);
     });
     res.json({ ...result, today: ammanDay() });
+  });
+  api.post('/driver/trip/traffic', driver, async (req, res) => {
+    const result = await db.run(async tx => {
+      const checked = await monitorTripTraffic(tx, req.actor, req.body, {
+        monitor: trafficMonitor, checkRoute: checkOrderedRouteTraffic, buildRoute, googleKey: config.googleKey,
+      });
+      const updated = checked.refresh
+        ? await dashboard(tx, req.actor, undefined, identifier(req.body.tripId), checked.freshRoute)
+        : null;
+      return { monitor: checked.monitor, dashboard: updated ? { ...updated, today: ammanDay() } : null };
+    });
+    res.json(result);
   });
   api.use((_req, res) => res.status(404).json({ message: 'API endpoint not found.' }));
   api.use((error, _req, res, _next) => {

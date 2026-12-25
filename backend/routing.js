@@ -1,3 +1,5 @@
+import { optimizePickupOrder } from './routeOptimization.js';
+
 const googleBase = 'https://routes.googleapis.com/';
 const waypoint = ({ lat, lng }) => ({ location: { latLng: { latitude: lat, longitude: lng } } });
 
@@ -61,34 +63,7 @@ export async function buildRoute(depot, school, stops, key) {
   const matrix = await getMatrix(points, key);
   const end = points.length - 1;
   const manualOrder = stops.map((_, i) => i + 1);
-  const cost = (order) => [0, ...order].reduce((total, point, i) =>
-    total + matrix[point][order[i] ?? end].minutes, 0);
-  let order = [];
-  const remaining = new Set(manualOrder);
-  while (remaining.size) {
-    const previous = order.at(-1) ?? 0;
-    const next = [...remaining].reduce((best, i) =>
-      matrix[previous][i].minutes < matrix[previous][best].minutes ? i : best);
-    order.push(next);
-    remaining.delete(next);
-  }
-  if (cost(manualOrder) < cost(order)) order = [...manualOrder];
-  let score = cost(order);
-  for (let pass = 0; pass < stops.length; pass++) {
-    let improved = false;
-    for (let i = 0; i < order.length - 1; i++) {
-      for (let j = i + 1; j < order.length; j++) {
-        const candidate = [...order.slice(0, i), ...order.slice(i, j + 1).reverse(), ...order.slice(j + 1)];
-        const nextScore = cost(candidate);
-        if (nextScore + 1e-8 < score) {
-          order = candidate;
-          score = nextScore;
-          improved = true;
-        }
-      }
-    }
-    if (!improved) break;
-  }
+  const { order, method, evaluated } = optimizePickupOrder(matrix);
   function summarize(indices) {
     const sequence = [0, ...indices, end];
     let km = 0;
@@ -103,8 +78,10 @@ export async function buildRoute(depot, school, stops, key) {
   }
   const optimized = summarize(order);
   const manual = summarize(manualOrder);
+  const source = key ? 'Google Routes · traffic-aware estimates' : 'Haversine · estimated travel times';
+  const solver = method === 'exact' ? `Exact search (${evaluated} orders checked)` : 'Nearest Neighbor + 2-opt';
   const route = { order: optimized.order, path: optimized.path, optimized, manual, endsAtSchool: true,
-    matrixSource: key ? 'Google Routes · traffic-aware estimates' : 'Haversine · estimated travel times' };
+    optimization: { method, evaluated }, matrixSource: `${source} · ${solver}` };
   if (key) {
     const data = await google('computeRoutes', {
       origin: waypoint(depot), destination: waypoint(school), intermediates: route.order.map(waypoint),
@@ -121,4 +98,20 @@ export async function buildRoute(depot, school, stops, key) {
     }
   }
   return route;
+}
+
+// A lightweight traffic check for the CURRENT pickup order only. No matrix,
+// polyline or Enterprise traffic-on-polyline computation is requested here.
+export async function checkOrderedRouteTraffic(origin, school, stops, key) {
+  if (!key) throw new Error('Google Routes is not configured.');
+  const data = await google('computeRoutes', {
+    origin: waypoint(origin), destination: waypoint(school), intermediates: stops.map(waypoint),
+    travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE_OPTIMAL',
+  }, 'routes.duration,routes.staticDuration,routes.distanceMeters', key);
+  const route = data.routes?.[0];
+  const seconds = value => typeof value === 'string' && /^\d+(\.\d+)?s$/.test(value) ? Number(value.slice(0, -1)) : NaN;
+  const durationSeconds = seconds(route?.duration);
+  const staticSeconds = seconds(route?.staticDuration);
+  if (!Number.isFinite(durationSeconds) || !Number.isFinite(staticSeconds)) throw new Error('Traffic estimate was unavailable.');
+  return { durationSeconds, staticSeconds, distanceMeters: route?.distanceMeters ?? null, checkedAt: new Date().toISOString() };
 }
