@@ -988,3 +988,20 @@ dialog::backdrop {
 .guardian-options { margin: 12px 0; border: 1px solid var(--bd); border-radius: 8px; max-height: 185px; overflow: auto; padding: 8px 10px; }
 .guardian-options legend { font-weight: 600; }
 @media(max-width: 860px) { .fleet-layout { grid-template-columns: 1fr; } .fleet-list { max-height: 290px; } }
+
+/* Parent transportation dashboard */
+.parent-dashboard {max-width:1080px;margin:0 auto;display:grid;gap:16px}
+.parent-tabs{display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid #dce3ed;padding-bottom:8px}
+.parent-tabs button{padding:10px 16px;background:transparent;color:inherit;border:0;border-radius:9px;cursor:pointer;font-weight:600}
+.parent-tabs button.active{background:#dce9ff;color:#164ca9}
+.parent-hero{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-left:4px solid #2563eb}
+.parent-kpis .big{font-size:clamp(21px,3vw,32px);margin:5px 0}
+.parent-map-shell{position:relative;margin:12px 0;min-height:330px;border:1px solid #dce3ed;border-radius:12px;overflow:hidden;background:#edf1f5}
+.parent-map{height:360px;width:100%}
+.parent-map-note{position:absolute;inset:0;display:grid;place-items:center;padding:20px;text-align:center;color:#475569;pointer-events:none}
+.parent-map-marker{display:block;background:#315d9e;color:white;font-size:11px;font-weight:800;padding:8px 10px;border:2px solid white;border-radius:10px;box-shadow:0 2px 7px #0004;white-space:nowrap}
+.parent-map-marker.pickup{background:#13765d}.parent-map-marker.school{background:#334155}.parent-map-marker.live{background:#2563eb}.parent-map-marker.stale{background:#9a641a}
+.parent-notification,.parent-request-item{padding:12px 0;border-bottom:1px solid #e3e8f0;display:grid;gap:5px;overflow-wrap:anywhere}
+.parent-notification:last-child,.parent-request-item:last-child{border-bottom:0}
+.parent-dashboard textarea,.parent-request-item textarea,dialog textarea{display:block;width:100%;font:inherit;padding:10px;border:1px solid #d4dce8;border-radius:9px;resize:vertical;background:inherit;color:inherit}
+@media(max-width:640px){.parent-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.parent-map{height:300px}.parent-map-shell{min-height:300px}.parent-hero{align-items:flex-start}}

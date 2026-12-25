@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ParentDashboard } from './ParentDashboard.jsx';
+import { AdminParentInbox } from './AdminParentInbox.jsx';
 import { PerformanceAnalytics } from './PerformanceAnalytics.jsx';
 import { Overview, Records, Routes } from './Admin.jsx';
 import { api, isDemo } from './api.js';
@@ -109,9 +111,10 @@ function App() {
             )}
             {view === 'routes' && <Routes {...props} />}
             {view === 'analytics' && <PerformanceAnalytics {...props} />}
+            {view === 'parent-inbox' && <AdminParentInbox {...props} />}
             {view === 'trip' && <DriverTrip {...props} />}
             {view === 'child' && (
-              <ParentTrip data={data} refresh={refresh} />
+              isDemo ? <ParentTrip data={data} refresh={refresh} /> : <ParentDashboard data={data} />
             )}
           </main>
         </div>

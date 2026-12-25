@@ -3,9 +3,10 @@ import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { addBus, updateBus, removeBus, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
-import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip } from './trips.js';
+import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip, regenerateRemainingRoute, validDriverLocation } from './trips.js';
 import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
 import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
+import { reportAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
 import { createTrafficMonitor } from './trafficMonitor.js';
 
 const sessionCall = (req, action) => new Promise((resolve, reject) =>
@@ -89,6 +90,7 @@ export function createApp(db, config) {
   };
   const admin = authorize('admin');
   const driver = authorize('driver');
+  const parent = authorize('parent');
   api.get('/dashboard', async (req, res) => {
     const result = await db.run(tx => dashboard(tx, req.actor, req.query.childId));
     res.json({ ...result, today: ammanDay() });
@@ -132,6 +134,29 @@ export function createApp(db, config) {
   });
   api.post('/driver/location', driver, async (req, res) => {
     res.json(await db.run(tx => recordFleetLocation(tx, req.actor, req.body)));
+  });
+  api.get('/parent/history', parent, async (req,res) => res.json(await db.run(tx=>parentHistory(tx,req.actor,req.query.childId))));
+  api.get('/parent/requests', parent, async (req,res) => res.json(await db.run(tx=>parentRequests(tx,req.actor,req.query.childId))));
+  api.post('/parent/requests', parent, async (req,res) => res.json(await db.run(tx=>createParentRequest(tx,req.actor,req.body))));
+  api.post('/parent/absence', parent, async (req,res) => {
+    const result = await db.run(tx=>reportAbsence(tx,req.actor,req.body,async(id,status)=>{
+      const row = status === 'IN_PROGRESS' ? await first(tx,'SELECT LATITUDE,LONGITUDE,ACCURACY_M,FIX_MS FROM FLEET_LIVE_POSITIONS WHERE TRIP_ID=:id',{id}) : null;
+      const fix = row && {lat:row.LATITUDE,lng:row.LONGITUDE,accuracy:row.ACCURACY_M,timestamp:Number(row.FIX_MS)};
+      // One existing route generation per accepted report, never on reads/polling.
+      try { await regenerateRemainingRoute(tx,id,buildRoute,config.googleKey,validDriverLocation(fix)?fix:null); }
+      catch(error) { console.error('Absence replan:',error.message); expect(false,'Could not recalculate the route. Absence was not saved; please retry or contact the administrator.',502); }
+    }));
+    res.json(result);
+  });
+  api.get('/admin/parent-inbox', admin, async (req,res)=>res.json(await db.run(tx=>adminParentInbox(tx,req.actor))));
+  api.patch('/admin/parent-inbox/:id', admin, async (req,res)=>res.json(await db.run(async tx=>{
+    await reviewParentRequest(tx,req.actor,identifier(req.params.id),req.body);
+    return adminParentInbox(tx,req.actor);
+  })));
+  api.get('/admin/absences', admin, async(req,res)=>{
+    const date=req.query.date;
+    expect(typeof date==='string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date,'Choose a valid date.');
+    res.json(await db.run(tx=>absencesForDay(tx,date)));
   });
   api.get('/trips/:id', admin, async (req, res) => {
     res.json(await db.run(tx => readAdminTrip(tx, identifier(req.params.id))));

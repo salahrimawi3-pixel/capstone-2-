@@ -1,3 +1,4 @@
+import { markApproaching } from './parentServices.js';
 import { expect, first, identifier } from './records.js';
 import { ammanDay, validDriverLocation } from './trips.js';
 
@@ -27,6 +28,7 @@ export async function recordFleetLocation(db, actor, body, now = Date.now) {
     ON CONFLICT (TRIP_ID) DO UPDATE SET LATITUDE = EXCLUDED.LATITUDE, LONGITUDE = EXCLUDED.LONGITUDE,
     ACCURACY_M = EXCLUDED.ACCURACY_M, FIX_MS = EXCLUDED.FIX_MS, RECEIVED_MS = EXCLUDED.RECEIVED_MS`,
   { id, lat: location.lat, lng: location.lng, accuracy: location.accuracy, fix: Math.round(location.timestamp), received: current });
+  await markApproaching(db,id,location);
   return { status: 'accepted' };
 }
 

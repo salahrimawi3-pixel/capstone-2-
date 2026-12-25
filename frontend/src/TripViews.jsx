@@ -93,6 +93,24 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [tripId, tripStatus, routeVersion, monitorEnabled, onSaved, Boolean(driver), Boolean(bus)]);
 
+  // Listen for parent absences and server-side route changes without requesting
+  // Google routes or remounting the current navigation map.
+  useEffect(() => {
+    if (isDemo || !tripId) return;
+    let stopped = false;
+    let timer;
+    async function tick() {
+      try {
+        if (stopped || document.hidden || working.current) return;
+        working.current = true;
+        try { await refresh(); } catch { /* manual refresh remains available */ }
+        finally { working.current = false; }
+      } finally { if (!stopped) timer = setTimeout(tick, 15000); }
+    }
+    timer = setTimeout(tick,15000);
+    return () => { stopped=true; clearTimeout(timer); };
+  }, [tripId, routeVersion, tripStatus]);
+
   async function reload() {
     if (working.current) return;
     working.current = true;
@@ -169,6 +187,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
       <p className="mu">
         {bus.id} · {endsAtSchool ? school.n : "Last pickup destination"}{trip.date && ` · ${trip.date}`}
       </p>
+      {data.absences?.length > 0 && <div className="banner"><b>Reported absences · {trip.date}</b><p>{data.absences.map(a=>a.name).join(', ')}. These pickups are excluded from the route.</p></div>}
       {!navigating && <div className="banner">
         {route.matrixSource || (isDemo ? 'Demo pickup locations and trip times are simulated.' : 'Route times are estimates.')}
       </div>}
@@ -199,7 +218,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</button>
             <p className="mu navigation-gps-status" role="status">
               {({
-                active: 'Live driver GPS is active. Location is shared with the administrator during this trip.',
+                active: 'Live driver GPS is active. Location is shared with the administrator and authorized parents during this trip.',
                 waiting: 'Waiting for device GPS. Allow location access.',
                 unavailable: 'GPS unavailable. Allow location access and keep the app open.',
                 inaccurate: 'GPS accuracy is too low. Waiting for a better fix.',

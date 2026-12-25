@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, isDemo, usesOptimizer } from './api.js';
 import { AREAS, SCHOOL, TRAFFIC_LEVELS } from './data.js';
 import { DriverRouteMap } from './DriverRouteMap.jsx';
@@ -292,8 +292,16 @@ export function Routes({ data, onSaved, notify }) {
   const [detail, setDetail] = useState(null);
   const [deleteTrip, setDeleteTrip] = useState(null);
   const [managementError, setManagementError] = useState('');
+  const [absent, setAbsent] = useState([]);
+  useEffect(() => {
+    if (isDemo || !date) return;
+    let alive = true;
+    const read = () => api.absences(date).then(rows => { if (alive) setAbsent(rows.map(row=>row.id)); }).catch(()=>{});
+    read(); const timer=setInterval(read,15000);
+    return()=>{alive=false;clearInterval(timer);};
+  }, [date]);
   const students = data.students.filter((student) => student.bus === busId);
-  const selected = students.filter((student) => !excluded.includes(student.id));
+  const selected = students.filter((student) => !excluded.includes(student.id) && !absent.includes(student.id));
   const bus = data.buses.find((item) => item.id === busId);
   const route = plan?.route;
   const order = (mode === 'manual' ? route?.manual.order : route?.order) ?? [];
@@ -464,8 +472,8 @@ export function Routes({ data, onSaved, notify }) {
             <label className="check" key={student.id}>
               <input
                 type="checkbox"
-                disabled={busy}
-                checked={!excluded.includes(student.id)}
+                disabled={busy || absent.includes(student.id)}
+                checked={!excluded.includes(student.id) && !absent.includes(student.id)}
                 onChange={(event) => {
                   setExcluded(
                     event.target.checked
@@ -475,7 +483,7 @@ export function Routes({ data, onSaved, notify }) {
                   invalidate();
                 }}
               />{' '}
-              {student.name} <span className="mu">· {student.area}</span>
+              {student.name} <span className="mu">· {student.area}{absent.includes(student.id)?' · Reported absent':''}</span>
             </label>
           ))}
           <p className="actions">
