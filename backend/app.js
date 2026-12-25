@@ -134,7 +134,7 @@ export function createApp(db, config) {
     const id = randomUUID();
     for (const [key, entry] of plans) if (entry.expires <= Date.now()) plans.delete(key);
     // Traffic speed data is only needed for the immediate map display.
-    const { trafficSnapshot, ...planRoute } = route;
+    const { trafficSnapshot, nextLeg, ...planRoute } = route;
     plans.set(req.sessionID, { ...inputs, route: planRoute, id, expires: Date.now() + planLifetime });
     res.json({ ...planRoute, trafficSnapshot, id });
   });

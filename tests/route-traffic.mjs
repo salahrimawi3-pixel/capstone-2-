@@ -41,7 +41,11 @@ globalThis.fetch = async (url, options) => {
   assert.equal(body.routingPreference, 'TRAFFIC_AWARE');
   assert.equal(body.polylineQuality, 'HIGH_QUALITY');
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.travelAdvisory.speedReadingIntervals'));
+  assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.polyline.encodedPolyline'));
+  assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.travelAdvisory.speedReadingIntervals'));
   return Response.json({ routes: [{ polyline: { encodedPolyline: 'mock-polyline' },
+    legs: [{ polyline: { encodedPolyline: 'first-leg' },
+      ...(withTraffic ? { travelAdvisory: { speedReadingIntervals: intervals } } : {}) }],
     ...(withTraffic ? { travelAdvisory: { speedReadingIntervals: intervals } } : {}) }] });
 };
 try {
@@ -51,6 +55,9 @@ try {
   assert.equal(requests.length, 2, 'one matrix and one route request, no additional call for colors');
   assert.equal(route.encodedPolyline, 'mock-polyline');
   assert.deepEqual(route.trafficSnapshot.intervals, intervals);
+  assert.equal(route.nextLeg.targetId, '1');
+  assert.equal(route.nextLeg.encodedPolyline, 'first-leg');
+  assert.deepEqual(route.nextLeg.trafficSnapshot, route.trafficSnapshot);
   assert.ok(Number.isFinite(Date.parse(route.trafficSnapshot.calculatedAt)));
   withTraffic = false;
   requests = [];
@@ -58,10 +65,17 @@ try {
   assert.equal(requests.length, 2);
   assert.equal(noTraffic.encodedPolyline, 'mock-polyline');
   assert.equal(noTraffic.trafficSnapshot, undefined);
+  assert.equal(noTraffic.nextLeg.encodedPolyline, 'first-leg');
+  assert.equal(noTraffic.nextLeg.trafficSnapshot, undefined);
+  requests = [];
+  const schoolOnly = await buildRoute(stop, school, [], 'mock-key');
+  assert.equal(requests.length, 2);
+  assert.equal(schoolOnly.nextLeg.targetId, null);
   requests = [];
   const offline = await buildRoute(school, school, [stop]);
   assert.equal(requests.length, 0);
   assert.equal(offline.trafficSnapshot, undefined);
+  assert.equal(offline.nextLeg, undefined);
   const probe = await checkOrderedRouteTraffic(school, school, [stop], 'mock-key');
   assert.equal(requests.length, 1, 'traffic check uses one route request, no matrix or colored polyline');
   assert.equal(probe.durationSeconds, 900);

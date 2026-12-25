@@ -88,13 +88,27 @@ export async function buildRoute(depot, school, stops, key) {
       travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
       extraComputations: ['TRAFFIC_ON_POLYLINE'],
       polylineQuality: 'HIGH_QUALITY',
-    }, 'routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals', key);
+    }, 'routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals,routes.legs.polyline.encodedPolyline,routes.legs.travelAdvisory.speedReadingIntervals', key);
     const selected = data.routes?.[0];
     route.encodedPolyline = selected?.polyline?.encodedPolyline;
+    const calculatedAt = new Date().toISOString();
     const intervals = selected?.travelAdvisory?.speedReadingIntervals;
     if (route.encodedPolyline && Array.isArray(intervals) && intervals.length) {
       // Return traffic with this exact polyline, for the current display only.
-      route.trafficSnapshot = { intervals, calculatedAt: new Date().toISOString() };
+      route.trafficSnapshot = { intervals, calculatedAt };
+    }
+    // The first leg is from the calculated origin to the next pickup (or school).
+    // Request it within the existing traffic-aware route call, not a separate call.
+    const firstLeg = selected?.legs?.[0];
+    const legPolyline = firstLeg?.polyline?.encodedPolyline;
+    if (legPolyline) {
+      const legIntervals = firstLeg.travelAdvisory?.speedReadingIntervals;
+      route.nextLeg = {
+        targetId: route.order[0]?.id == null ? null : String(route.order[0].id),
+        encodedPolyline: legPolyline,
+        trafficSnapshot: Array.isArray(legIntervals) && legIntervals.length
+          ? { intervals: legIntervals, calculatedAt } : undefined,
+      };
     }
   }
   return route;

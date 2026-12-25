@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { isFreshLocation, nextPickup, nextRoadLeg, watchDriverLocation } from '../frontend/src/liveNavigation.js';
+
+const a = { id:'1', lat:31.95, lng:35.91 };
+const b = { id:'2', lat:31.96, lng:35.92 };
+const route = { order:[a,b], remainingOrder:[b,a], nextLeg:{targetId:'2',encodedPolyline:'first-leg'} };
+assert.equal(nextPickup(route,[]),b);
+assert.equal(nextPickup({...route,remainingOrder:[a]},['2']),a);
+assert.equal(nextPickup({...route,remainingOrder:[]},['1','2']),undefined);
+assert.equal(nextPickup({order:[a,b]},['1']),b);
+assert.equal(nextRoadLeg(route,'2'),route.nextLeg);
+assert.equal(nextRoadLeg(route,'1'),null);
+assert.equal(nextRoadLeg(route,null),null);
+assert.equal(nextRoadLeg({...route,nextLeg:{targetId:null,encodedPolyline:'school'}},null).encodedPolyline,'school');
+
+let success, failure, cleared;
+let statuses = [], fixes = [];
+const stop = watchDriverLocation({
+  watchPosition(onFix,onError,opts) {
+    success=onFix; failure=onError;
+    assert.equal(opts.enableHighAccuracy,true);
+    return 0;
+  },
+  clearWatch(id) { cleared=id; },
+}, fix=>fixes.push(fix), status=>statuses.push(status));
+const position = (lat,acc=10,time=Date.now()) => ({coords:{latitude:lat,longitude:35.91,accuracy:acc},timestamp:time});
+success(position(31.95));
+success(position(31.951));
+success(position(31.952,250));
+success(position(31.953,10,Date.now()-60000));
+failure();
+assert.equal(fixes.length,2);
+assert.equal(fixes.at(-1).lat,31.951);
+assert.deepEqual(statuses,['waiting','active','active','inaccurate','inaccurate','unavailable']);
+assert.equal(isFreshLocation(fixes[0]),true);
+assert.equal(isFreshLocation(fixes[0],Date.now()+60000),false);
+stop();
+assert.equal(cleared,0);
+success(position(31.954));
+assert.equal(fixes.length,2,'late GPS callback ignored after cleanup');
+watchDriverLocation(null,()=>{},status=>assert.equal(status,'unavailable'))();
+console.log('PASS: next-stop selection, school and leg matching, live GPS fixes, inaccurate/stale rejection and watcher cleanup.');

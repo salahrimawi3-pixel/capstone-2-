@@ -50,6 +50,7 @@ async function routeBuilder(origin, destination, remaining, key) {
     km:remaining.length+1, minutes:(remaining.length+1)*5, arrivalMinutes:remaining.map((_,i)=>(i+1)*5), segments:[] };
   return { order:remaining, path:summary.path, manual:summary, optimized:summary, matrixSource:'Mock Google',
     optimization: { method: 'exact', evaluated: 6 },
+    nextLeg: { targetId: remaining[0]?.id ?? null, encodedPolyline: `leg-${calls.length}` },
     encodedPolyline: `mock-polyline-${calls.length}`, trafficSnapshot: {
       intervals: [{ endPolylinePointIndex: 1, speed: 'SLOW' }], calculatedAt: new Date().toISOString(),
     } };
@@ -69,6 +70,9 @@ assert.deepEqual(calls.at(-1).origin,{lat:31.95123,lng:35.90234});
 assert.equal(calls.at(-1).key,'test-key');
 let trip=(await dashboard(db,driver)).trip;
 assert.equal(trip.route.trafficSnapshot, undefined, 'traffic readings must not be stored in the database');
+assert.equal(trip.route.nextLeg, undefined);
+assert.deepEqual((await dashboard(db,driver,undefined,id,startSnapshot)).trip.route.nextLeg, startSnapshot.nextLeg);
+assert.equal((await dashboard(db,driver,undefined,id,{...startSnapshot,nextLeg:{...startSnapshot.nextLeg,targetId:'wrong'}})).trip.route.nextLeg, undefined);
 assert.deepEqual((await dashboard(db,driver,undefined,id,startSnapshot)).trip.route.trafficSnapshot, startSnapshot.trafficSnapshot);
 assert.equal((await dashboard(db,driver,undefined,id,{...startSnapshot,encodedPolyline:'different'})).trip.route.trafficSnapshot, undefined);
 assert.equal(trip.route.startSource,'gps');
@@ -83,11 +87,14 @@ assert.deepEqual(trip.route.path[0],{lat:31.953,lng:35.903});
 assert.deepEqual(trip.route.optimized.arrivalMinutes,[5,10,null]);
 assert.deepEqual((await dashboard(db,driver,undefined,id,pickupSnapshot)).trip.route.trafficSnapshot,pickupSnapshot.trafficSnapshot);
 assert.equal((await dashboard(db,driver,undefined,id,startSnapshot)).trip.route.trafficSnapshot,undefined,'do not mix old traffic with a new route version');
+assert.equal((await dashboard(db,driver,undefined,id,startSnapshot)).trip.route.nextLeg,undefined);
+assert.equal((await dashboard(db,driver,undefined,id,pickupSnapshot)).trip.route.nextLeg.targetId,'2');
 const callsBefore=calls.length;
 await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'1',location:gps()},routeBuilder,'test-key');
 assert.equal(calls.length,callsBefore,'duplicate pickup must not request a matrix');
 const parentDash = (await dashboard(db,parent,'2',id,pickupSnapshot)).trip;
 assert.equal(parentDash.route.trafficSnapshot,undefined);
+assert.equal(parentDash.route.nextLeg,undefined);
 assert.deepEqual(parentDash.route.order.map(s=>s.id),['2']);
 assert.equal(parentDash.route.remainingOrder,undefined);
 assert.equal(parentDash.route.startSource,undefined);
@@ -131,6 +138,7 @@ assert.deepEqual(calls.at(-1).remaining.map(s=>s.id),['2','3']);
 trip=(await dashboard(db,driver,undefined,id,automatic.freshRoute)).trip;
 assert.equal(trip.route.version, automatic.freshRoute.version);
 assert.deepEqual(trip.route.trafficSnapshot, automatic.freshRoute.trafficSnapshot);
+assert.deepEqual(trip.route.nextLeg, automatic.freshRoute.nextLeg);
 assert.equal(sqlite.prepare('SELECT REASON FROM BUS_ROUTES WHERE ROUTE_ID = ?').get(Number(trip.route.id)).REASON,'TRAFFIC_DELAY');
 assert.equal(sqlite.prepare('SELECT ALGORITHM FROM BUS_ROUTES WHERE ROUTE_ID = ?').get(Number(trip.route.id)).ALGORITHM,'EXACT_SEARCH');
 clock += TRAFFIC_CHECK_INTERVAL_MS;
@@ -156,8 +164,9 @@ await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'2',location:{..
 trip=(await dashboard(db,driver)).trip;
 assert.equal(trip.route.startSource,'pickup');
 assert.deepEqual(trip.route.path[0],{lat:31.96,lng:35.91});
-await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'3'},routeBuilder,'test-key');
-trip=(await dashboard(db,driver)).trip;
+const finalSnapshot = await updateTrip(db,driver,{action:'pickup',tripId:id,studentId:'3'},routeBuilder,'test-key');
+trip=(await dashboard(db,driver,undefined,id,finalSnapshot)).trip;
+assert.equal(trip.route.nextLeg.targetId,null);
 assert.equal(trip.route.remainingOrder.length,0);
 assert.equal(trip.route.order.length,3);
 assert.deepEqual(trip.route.path,[{lat:31.97,lng:35.92},school]);

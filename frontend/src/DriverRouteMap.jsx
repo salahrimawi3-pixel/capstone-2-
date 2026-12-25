@@ -3,6 +3,7 @@ import { SCHOOL } from './data.js';
 import { PickupMap } from './PickupMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
 import { routeTrafficSegments, trafficColors } from './trafficPolyline.js';
+import { nextRoadLeg } from './liveNavigation.js';
 
 const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
 const mapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID';
@@ -55,12 +56,18 @@ function point({ lat, lng }) {
   return { lat, lng };
 }
 
-function GoogleRouteMap({ route, focusedId }) {
+function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, liveLocation, liveStatus }) {
   const host = useRef(null);
   const mapRef = useRef(null);
+  const liveMarkerRef = useRef(null);
+  const latestLocation = useRef(liveLocation);
+  useEffect(() => { latestLocation.current = liveLocation; }, [liveLocation]);
   const [status, setStatus] = useState(authFailed ? 'failed' : 'loading');
   const [hasTraffic, setHasTraffic] = useState(false);
-  const { path, encodedPolyline, trafficSnapshot } = route;
+  const { path } = route;
+  const leg = navigation ? nextRoadLeg(route, nextTarget?.id) : null;
+  const encodedPolyline = navigation ? leg?.encodedPolyline : route.encodedPolyline;
+  const trafficSnapshot = navigation ? leg?.trafficSnapshot : route.trafficSnapshot;
   const order = route.remainingOrder ?? route.order;
   const startLabel = route.startLabel || 'Route start';
   const startMarker = route.startSource === 'gps' ? 'C' : route.startSource === 'pickup' ? 'P' : 'S';
@@ -80,8 +87,8 @@ function GoogleRouteMap({ route, focusedId }) {
         await loadLibraries();
       if (!active || authFailed) return;
 
-      const geometry = encodedPolyline ? encoding.decodePath(encodedPolyline) : path.map(point);
-      if (geometry.length < 2) throw new Error('Missing route geometry.');
+      const geometry = encodedPolyline ? encoding.decodePath(encodedPolyline) : navigation ? [] : path.map(point);
+      if (!navigation && geometry.length < 2) throw new Error('Missing route geometry.');
       const map = (mapRef.current ??= new Map(host.current, {
         center: point(SCHOOL),
         zoom: 12,
@@ -91,7 +98,11 @@ function GoogleRouteMap({ route, focusedId }) {
       }));
       const bounds = new LatLngBounds();
       geometry.forEach((position) => bounds.extend(position));
-      const stops = [
+      const stops = navigation ? (nextTarget ? [{
+        position: nextTarget, label: nextTarget.id == null ? 'S' : '1',
+        title: nextTarget.name ?? nextTarget.n ?? 'School drop-off',
+        color: nextTarget.id == null ? '#0f766e' : '#2563eb',
+      }] : []) : [
         { position: path[0], label: startMarker, title: startLabel, color: '#475569' },
         ...order.map((stop, index) => ({
           position: stop,
@@ -115,7 +126,7 @@ function GoogleRouteMap({ route, focusedId }) {
         return marker;
       });
       const segments = encodedPolyline ? routeTrafficSegments(geometry, trafficSnapshot?.intervals) : [];
-      const stretches = segments.length ? segments : [{ path: geometry, color: trafficColors.NORMAL }];
+      const stretches = segments.length ? segments : geometry.length >= 2 ? [{ path: geometry, color: trafficColors.NORMAL }] : [];
       for (const stretch of stretches) {
         lines.push(new Polyline({
           map,
@@ -126,7 +137,14 @@ function GoogleRouteMap({ route, focusedId }) {
         }));
       }
       setHasTraffic(segments.length > 0);
-      if (focusedId) {
+      if (navigation) {
+        if (latestLocation.current) bounds.extend(point(latestLocation.current));
+        if (geometry.length >= 2 || (nextTarget && latestLocation.current)) map.fitBounds(bounds, 42);
+        else if (nextTarget || latestLocation.current) {
+          map.setCenter(point(nextTarget ?? latestLocation.current));
+          map.setZoom(15);
+        }
+      } else if (focusedId) {
         const focused = order.find(stop => stop.id === focusedId);
         if (focused) {
           map.setCenter(point(focused));
@@ -145,13 +163,55 @@ function GoogleRouteMap({ route, focusedId }) {
       });
       lines.forEach(line => line.setMap(null));
     };
-  }, [path, order, encodedPolyline, trafficSnapshot, focusedId, startLabel, startMarker]);
+  }, [path, order, encodedPolyline, trafficSnapshot, focusedId, startLabel, startMarker, navigation, nextTarget]);
+
+  // Keep one marker and one map instance. GPS updates do not redraw the route,
+  // initialize a new map, or send a Google Routes request.
+  useEffect(() => {
+    return () => {
+      if (liveMarkerRef.current) liveMarkerRef.current.map = null;
+      liveMarkerRef.current = null;
+    };
+  }, [navigation, status]);
+
+  useEffect(() => {
+    if (!navigation || status !== 'ready') return;
+    let active = true;
+    loadLibraries().then(([, { AdvancedMarkerElement, PinElement }, { LatLngBounds }]) => {
+      const map = mapRef.current;
+      if (!active || authFailed || !map) return;
+      if (!liveLocation) {
+        if (liveMarkerRef.current) liveMarkerRef.current.map = null;
+        return;
+      }
+      if (!liveMarkerRef.current) {
+        const marker = new AdvancedMarkerElement({ zIndex: 1000 });
+        const pin = new PinElement({ glyphText: 'B', glyphColor: '#fff', background: '#0e7490', borderColor: '#0e7490' });
+        marker.append(pin);
+        liveMarkerRef.current = marker;
+      }
+      const marker = liveMarkerRef.current;
+      marker.position = point(liveLocation);
+      marker.title = liveStatus === 'active' ? 'Driver GPS location' : 'Last known driver GPS location';
+      marker.map = map;
+      const bounds = map.getBounds();
+      if (!bounds || !bounds.contains(point(liveLocation)) || (nextTarget && !bounds.contains(point(nextTarget)))) {
+        if (nextTarget && (nextTarget.lat !== liveLocation.lat || nextTarget.lng !== liveLocation.lng)) {
+          map.fitBounds(new LatLngBounds().extend(point(liveLocation)).extend(point(nextTarget)), 42);
+        } else {
+          map.setCenter(point(liveLocation));
+          map.setZoom(15);
+        }
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [navigation, status, liveLocation, liveStatus, nextTarget]);
 
   if (status === 'failed')
     return (
       <>
-        <RouteMap route={{ ...route, order }} />
-        <p className="mu map-legend">Google Maps is unavailable. Showing the schematic route.</p>
+        {!navigation && <RouteMap route={{ ...route, order }} />}
+        <p className="mu map-legend">{navigation ? 'Google Maps is unavailable. Use the next-stop details below.' : 'Google Maps is unavailable. Showing the schematic route.'}</p>
       </>
     );
 
@@ -166,10 +226,15 @@ function GoogleRouteMap({ route, focusedId }) {
       <p className="mu map-legend" role="status">
         {status === 'loading'
           ? 'Loading Google Maps…'
+          : navigation
+            ? `B: ${liveStatus === 'active' ? 'Driver GPS' : 'Last known GPS (if available)'} · ${nextTarget?.id == null ? 'S: School' : '1: Next pickup'}`
           : encodedPolyline
             ? `Road route · ${startMarker}: ${startLabel} · S: School`
             : `Pickup locations connected in order · ${startMarker}: ${startLabel} · S: School`}
       </p>
+      {navigation && status === 'ready' && !encodedPolyline && (
+        <p className="mu map-legend">Road segment unavailable. Regenerate the route while safely parked to restore it. GPS tracking still works.</p>
+      )}
       {status === 'ready' && encodedPolyline && (
         <div className="mu map-legend">
           {hasTraffic ? <>
@@ -194,8 +259,10 @@ function GoogleRouteMap({ route, focusedId }) {
   );
 }
 
-export function DriverRouteMap({ route, focusedId, onSelect }) {
-  if (apiKey && route.endsAtSchool !== false) return <GoogleRouteMap route={route} focusedId={focusedId} />;
+export function DriverRouteMap({ route, focusedId, onSelect, navigation = false, nextTarget, liveLocation, liveStatus }) {
+  if (apiKey && route.endsAtSchool !== false) return <GoogleRouteMap route={route} focusedId={focusedId} navigation={navigation}
+    nextTarget={nextTarget} liveLocation={liveLocation} liveStatus={liveStatus} />;
+  if (navigation) return <p className="mu map-legend">Embedded Google Maps is unavailable. Use the next-stop details below.</p>;
   const visibleRoute = route.remainingOrder ? { ...route, order: route.remainingOrder } : route;
   if (route.path?.length > 1) return <PickupMap route={visibleRoute} focusedId={focusedId} onSelect={onSelect} />;
   return (

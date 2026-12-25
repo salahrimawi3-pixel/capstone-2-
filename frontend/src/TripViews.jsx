@@ -3,6 +3,8 @@ import { api, isDemo } from './api.js';
 import { SCHOOL } from './data.js';
 import { DirectionsLink, DriverRouteMap } from './DriverRouteMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
+import { nextPickup, isFreshLocation } from './liveNavigation.js';
+import { useLiveDriverLocation } from './useLiveDriverLocation.js';
 import { Button, Modal, Stop, km, mins } from './ui.jsx';
 
 const statuses = { idle: 'Not started', active: 'In progress', done: 'Finished' };
@@ -50,6 +52,11 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const tripId = trip?.id;
   const routeVersion = trip?.route?.version;
   const tripStatus = trip?.status;
+  const navigating = !isDemo && Boolean(driver && bus && trip?.route) && tripStatus === 'active';
+  const gps = useLiveDriverLocation(tripId, navigating);
+  // Reuse a recent device fix rather than wait for a second GPS lookup.
+  const recentLocation = () => isFreshLocation(gps.latest.current)
+    ? Promise.resolve(gps.latest.current) : currentDriverLocation();
   useEffect(() => {
     if (isDemo || !driver || !bus || !tripId || tripStatus !== 'active' || !monitorEnabled) return;
     let cancelled = false;
@@ -57,7 +64,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     async function tick() {
       try {
         if (cancelled || document.hidden || working.current) return;
-        const location = await currentDriverLocation();
+        const location = await recentLocation();
         // Manual actions take priority while the automatic GPS reading is pending.
         if (cancelled || document.hidden || working.current) return;
         if (!location) { setTrafficCheck({ status: 'gps_unavailable' }); return; }
@@ -102,8 +109,9 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const endsAtSchool = route.endsAtSchool !== false;
   const school = route.school ?? SCHOOL;
   const count = route.order.filter(({ id }) => pickedUpIds.includes(id)).length;
-  const nextIndex = route.order.findIndex(({ id }) => !pickedUpIds.includes(id));
-  const next = route.order[nextIndex];
+  const next = nextPickup(route, pickedUpIds);
+  const nextIndex = route.order.findIndex(({ id }) => id === next?.id);
+  const nextTarget = next ?? (endsAtSchool ? school : undefined);
 
   async function update(action, studentId) {
     if (working.current) return;
@@ -112,7 +120,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     setError('');
     try {
       const needsLocation = !isDemo && ['start', 'pickup', 'reroute'].includes(action);
-      const location = needsLocation ? await currentDriverLocation() : undefined;
+      const location = needsLocation ? await recentLocation() : undefined;
       onSaved(await api.updateTrip(action, studentId, trip.id, location));
       setTrafficCheck(null);
       if (action === 'start' || action === 'reset') setMonitorEnabled(true);
@@ -152,13 +160,23 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         </p>
       )}
       <div className="card">
-        <DriverRouteMap route={route} />
-        {!isDemo && status === 'active' && (
-          <p className="mu">
-            Route start: {route.startLabel || 'Last calculated starting point'}.
-            {' '}Route geometry and colors refresh on pickup or regeneration, including automatic reroutes.
-            {route.startSource !== 'gps' && ' GPS unavailable or inaccurate; allow location access and regenerate while safely parked.'}
-          </p>
+        <DriverRouteMap route={route} navigation={navigating} nextTarget={navigating ? nextTarget : undefined}
+          liveLocation={gps.location} liveStatus={gps.status} />
+        {navigating && (
+          <>
+            <p className="mu" role="status">
+              {({
+                active: 'Live driver GPS is active.',
+                waiting: 'Waiting for device GPS. Allow location access.',
+                unavailable: 'GPS unavailable. Allow location access and keep the app open.',
+                inaccurate: 'GPS accuracy is too low. Waiting for a better fix.',
+                stale: 'GPS updates interrupted. Showing the last known location.',
+                paused: 'GPS tracking paused while this page is hidden.',
+              })[gps.status]}
+              {gps.location && ` Last fix: ${new Date(gps.location.timestamp).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ±${Math.round(gps.location.accuracy)} m.`}
+            </p>
+            <p className="mu map-legend">The bus marker updates as you move. The road segment and trip totals are from the last route calculation; pickups, manual regeneration and traffic-triggered reroutes refresh them.</p>
+          </>
         )}
         <div className="grid driver-stats">
           <div>
@@ -208,14 +226,16 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           <div className="next-stop row">
             <div>
               <span className="mu">
-                {next ? `Next pickup · Stop ${nextIndex + 1}` : 'Next stop · School drop-off'}
+                {next ? `Next pickup · Stop ${navigating ? count + 1 : nextIndex + 1}` : 'Next stop · School drop-off'}
               </span>
               <div>
                 <b>{next?.name ?? school.n}</b>
               </div>
               {next?.area && <span className="mu">{next.area}</span>}
             </div>
-            <DirectionsLink destination={next ?? route.path.at(-1)} />
+            {navigating && next ? (
+              <Button variant="pri" disabled={busy} onClick={() => update('pickup', next.id)}>Pick up {next.name}</Button>
+            ) : !navigating ? <DirectionsLink destination={next ?? route.path.at(-1)} /> : null}
           </div>
         )}
         {status === 'active' && !isDemo && (
@@ -248,7 +268,13 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           </p>
         )}
       </div>
-      <div className="card spaced">
+      {navigating ? (
+        <div className="card spaced">
+          <h3>Pickup progress ({count}/{route.order.length})</h3>
+          <p className="mu">{next ? 'The next student will appear after you confirm this pickup.' : 'All students picked up. Continue to the school.'}</p>
+          {nextTarget && <DirectionsLink destination={nextTarget} />}
+        </div>
+      ) : <div className="card spaced">
         <h3>
           Pickup checklist ({count}/{route.order.length})
         </h3>
@@ -276,7 +302,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           );
         })}
         {endsAtSchool && <Stop number="S" student={{ name: school.n, area: 'School drop-off' }} />}
-      </div>
+      </div>}
       {confirmFinish && (
         <Modal
           title="Finish trip?"

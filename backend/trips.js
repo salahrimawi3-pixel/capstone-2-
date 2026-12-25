@@ -112,10 +112,14 @@ export async function dashboard(db, actor, childId, selectedTrip, freshRoute) {
     const trip = await loadTrip(db, tripRow, bus);
     // Speed readings belong only to the exact polyline and route version that
     // was just calculated. Do not persist them or expose them to parents.
-    if (trip && freshRoute?.trafficSnapshot && String(freshRoute.tripId) === trip.id &&
+    if (trip && freshRoute && String(freshRoute.tripId) === trip.id &&
       Number(trip.route.version) === freshRoute.version &&
       trip.route.encodedPolyline && trip.route.encodedPolyline === freshRoute.encodedPolyline) {
-      trip.route.trafficSnapshot = freshRoute.trafficSnapshot;
+      if (freshRoute.trafficSnapshot) trip.route.trafficSnapshot = freshRoute.trafficSnapshot;
+      const nextId = trip.route.remainingOrder[0]?.id ?? null;
+      if (freshRoute.nextLeg?.encodedPolyline && freshRoute.nextLeg.targetId === nextId) {
+        trip.route.nextLeg = freshRoute.nextLeg;
+      }
     }
     return { bus, driver, trip };
   }
@@ -254,7 +258,7 @@ async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, locat
       { route: routeId, position: index + 1, student: Number(stop.id) });
   }
   await db.execute('UPDATE TRIPS SET CURRENT_ROUTE_VERSION = :version WHERE TRIP_ID = :id', { version, id: tripId });
-  return { tripId, version, encodedPolyline: route.encodedPolyline, trafficSnapshot: route.trafficSnapshot };
+  return { tripId, version, encodedPolyline: route.encodedPolyline, trafficSnapshot: route.trafficSnapshot, nextLeg: route.nextLeg };
 }
 
 export async function monitorTripTraffic(db, actor, body, { monitor, checkRoute, buildRoute, googleKey, now = Date.now }) {
