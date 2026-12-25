@@ -83,7 +83,7 @@ export async function adminParentInbox(db,actor) {
     .map(r=>({id:String(r.STUDENT_ID),name:r.NAME,bus:String(r.BUS_ID),date:r.DAY,reported:r.REPORTED}));
   return {requests,absences};
 }
-export async function reviewParentRequest(db,actor,id,body) {
+export async function reviewParentRequest(db,actor,id,body,replan) {
   expect(actor.role==='admin','This action is unavailable to your role.',403);
   const request = await first(db,'SELECT * FROM PARENT_REQUESTS WHERE REQUEST_ID = :id FOR UPDATE',{id});
   expect(request,'Request not found.',404);
@@ -99,11 +99,27 @@ export async function reviewParentRequest(db,actor,id,body) {
     const locked = await first(db,'SELECT BUS_ID FROM STUDENTS WHERE STUDENT_ID = :student AND IS_ACTIVE = 1 FOR UPDATE',{student});
     expect(locked && locked.BUS_ID === initial.BUS_ID,'Bus assignment changed. Retry.',409);
     expect(await first(db,'SELECT STUDENT_ID FROM STUDENT_GUARDIANS WHERE STUDENT_ID = :student AND USER_ID = :parent',{student,parent:request.PARENT_ID}),'Requester is no longer linked to this student.',409);
-    expect(!await first(db,`SELECT t.TRIP_ID FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID=t.TRIP_ID WHERE x.STUDENT_ID=:student AND t.STATUS IN ('PLANNED','IN_PROGRESS') FETCH FIRST 1 ROW ONLY`,{student}),
-      'Cancel the planned trip or wait for the active trip to finish before approving a new pickup location.',409);
+    // Expired PLANNED rows and completed/cancelled history are not live work.
+    // Lock each potentially affected trip in a fixed order; a concurrent driver
+    // start either completes first and blocks approval or waits for the revision.
+    const today=parentToday();
+    const candidates=await db.rows(`SELECT t.TRIP_ID FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID=t.TRIP_ID
+      WHERE x.STUDENT_ID=:student AND (t.STATUS='IN_PROGRESS' OR (t.STATUS='PLANNED' AND t.TRIP_DATE>=TO_DATE(:today, 'YYYY-MM-DD')))
+      ORDER BY t.TRIP_ID`,{student,today});
+    const planned=[];
+    for(const candidate of candidates){
+      const trip=await first(db,"SELECT STATUS,TO_CHAR(TRIP_DATE, 'YYYY-MM-DD') AS DAY FROM TRIPS WHERE TRIP_ID=:id FOR UPDATE",{id:candidate.TRIP_ID});
+      expect(trip?.STATUS!=='IN_PROGRESS','Wait for the active trip to finish before approving a new pickup location.',409);
+      if(trip?.STATUS==='PLANNED'&&trip.DAY>=today){
+        const stop=await first(db,"SELECT STATUS FROM TRIP_STOPS WHERE TRIP_ID=:id AND STUDENT_ID=:student",{id:candidate.TRIP_ID,student});
+        if(stop?.STATUS==='PENDING')planned.push(candidate.TRIP_ID);
+      }
+    }
+    expect(!planned.length || typeof replan==='function','Planned route recalculation is unavailable.',503);
     const binds = {student,area:request.ADDRESS,lat:request.LATITUDE,lng:request.LONGITUDE};
     const changed=await db.execute('UPDATE STUDENT_LOCATIONS SET ADDRESS=:area,LATITUDE=:lat,LONGITUDE=:lng WHERE STUDENT_ID=:student AND IS_DEFAULT=1',binds);
     if(!changed.rowsAffected) await db.execute("INSERT INTO STUDENT_LOCATIONS (STUDENT_ID,LABEL,ADDRESS,LATITUDE,LONGITUDE,IS_DEFAULT) VALUES (:student,'Pickup',:area,:lat,:lng,1)",binds);
+    for(const tripId of planned)await replan(tripId);
   }
   await db.execute('UPDATE PARENT_REQUESTS SET STATUS=:status,ADMIN_NOTE=:note,REVIEWED_BY=:actor,REVIEWED_AT=LOCALTIMESTAMP WHERE REQUEST_ID=:id',{id,status,note,actor:actor.id});
 }
@@ -182,6 +198,7 @@ export async function parentTripDetails(db,child,tripRow,trip,now=Date.now()) {
     add('arrival','Your child arrived at school.',finish?.FINISHED);
   }
   for(const a of absences) add('absence-'+a.date,'Absence reported for '+a.date+'.',a.reported);
-  const pickup=own?{lat:own.LATITUDE,lng:own.LONGITUDE,area:own.ADDRESS}: {lat:child.lat,lng:child.lng,area:child.area};
+  const useSnapshot=own && ['PLANNED','IN_PROGRESS'].includes(tripRow?.STATUS) && ['PENDING','PICKED_UP'].includes(own.STATUS);
+  const pickup=useSnapshot?{lat:own.LATITUDE,lng:own.LONGITUDE,area:own.ADDRESS}: {lat:child.lat,lng:child.lng,area:child.area};
   return {day,absences,stopStatus:own?.STATUS??null,tracking,location,eta,etaAt:eta!=null?now+eta*60000:null,calculatedAge,stopsBefore,pickup,notifications,generatedAt:now};
 }

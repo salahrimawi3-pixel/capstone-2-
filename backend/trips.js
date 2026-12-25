@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { buses, drivers, expect, first, identifier, parents, schools, students } from './records.js';
 import { absencesForDay, archiveParentHistory, parentTripDetails } from './parentServices.js';
 import { evaluateTraffic, MAX_AUTOMATIC_CHECKS } from './trafficMonitor.js';
@@ -47,6 +48,7 @@ export async function findTrip(db, scope, id) {
   return first(db, `SELECT t.*, TO_CHAR(t.TRIP_DATE, 'YYYY-MM-DD') AS DAY
     FROM TRIPS t WHERE ${scope} AND t.TRIP_TYPE = 'MORNING'
     AND t.STATUS <> 'CANCELLED'
+    AND (t.STATUS <> 'PLANNED' OR t.TRIP_DATE >= TO_DATE(:today, 'YYYY-MM-DD'))
     ORDER BY CASE
       WHEN t.STATUS = 'IN_PROGRESS' THEN 0
       WHEN t.STATUS = 'PLANNED' AND t.TRIP_DATE >= TO_DATE(:today, 'YYYY-MM-DD') THEN 1
@@ -231,8 +233,9 @@ export async function savePlan(db, plan) {
   return trip;
 }
 
-export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, location, pickedStudentId, reason = 'OFF_ROUTE') {
-  const trip = await first(db, `SELECT BUS_ID, CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id FOR UPDATE`, { id: tripId });
+export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, location, pickedStudentId, reason = 'OFF_ROUTE', fullPlan = false) {
+  const trip = await first(db, `SELECT STATUS, BUS_ID, CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id FOR UPDATE`, { id: tripId });
+  if(fullPlan)expect(trip.STATUS==='PLANNED','Only planned routes can be recalculated for a location change.',409);
   const bus = (await buses(db, trip.BUS_ID))[0];
   expect(bus?.school, 'The bus school location is missing.', 409);
   const remaining = await db.rows(`SELECT ts.STUDENT_ID, s.NAME,
@@ -241,15 +244,24 @@ export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey
       COALESCE(l.ADDRESS, ts.ADDRESS) AS ADDRESS
     FROM TRIP_STOPS ts JOIN STUDENTS s ON s.STUDENT_ID = ts.STUDENT_ID
     LEFT JOIN STUDENT_LOCATIONS l ON l.STUDENT_ID = ts.STUDENT_ID AND l.IS_DEFAULT = 1
-    WHERE ts.TRIP_ID = :id AND ts.STATUS = 'PENDING' ORDER BY ts.STOP_ORDER`, { id: tripId });
+    WHERE ts.TRIP_ID = :id AND ts.STATUS = 'PENDING' ORDER BY ${fullPlan?'COALESCE(ts.BASELINE_ORDER,ts.STOP_ORDER)':'ts.STOP_ORDER'}`, { id: tripId });
   const stops = remaining.map(row => ({ id: String(row.STUDENT_ID), name: row.NAME, lat: Number(row.LATITUDE),
     lng: Number(row.LONGITUDE), area: row.ADDRESS ?? '' }));
   expect(stops.every(stop => Number.isFinite(stop.lat) && Number.isFinite(stop.lng) &&
     stop.lat >= 29 && stop.lat <= 33.5 && stop.lng >= 34.8 && stop.lng <= 39.4),
     'A remaining student location is outside Jordan. Correct the latitude and longitude before regenerating.', 409);
-  const { point: start, source: startSource } = await routeStart(db, tripId, bus.school, location, pickedStudentId);
+  const { point: start, source: startSource } = fullPlan?{point:bus.school,source:'school'}:await routeStart(db, tripId, bus.school, location, pickedStudentId);
   const atSchool = !stops.length && Math.abs(start.lat-bus.school.lat)<0.000001 && Math.abs(start.lng-bus.school.lng)<0.000001;
-  const route = atSchool ? {order:[],optimized:{km:0,minutes:0,arrivalMinutes:[]},matrixSource:'No remaining stops',optimization:{method:'exact'}} : await buildRoute(start, bus.school, stops, googleKey);
+  const route = atSchool ? {order:[],manual:{order:[],km:0,minutes:0},optimized:{km:0,minutes:0,arrivalMinutes:[]},matrixSource:'No remaining stops',optimization:{method:'exact'}} : await buildRoute(start, bus.school, stops, googleKey);
+  if(fullPlan){
+    // Save a new comparable full-trip manual/optimized pair. Prior versions
+    // remain accessible, but analytics uses the latest approved full plan.
+    expect(route.manual && Array.isArray(route.manual.order),'Full plan comparison is missing.',502);
+    for(const [i,stop] of route.manual.order.entries()){
+      await db.execute('UPDATE TRIP_STOPS SET BASELINE_ORDER=:position WHERE TRIP_ID=:trip AND STUDENT_ID=:student',{position:i+1,trip:tripId,student:Number(stop.id)});
+    }
+    await db.execute('UPDATE TRIPS SET BASELINE_DISTANCE_M=:meters, BASELINE_DURATION_S=:seconds WHERE TRIP_ID=:id',{id:tripId,meters:Math.round(route.manual.km*1000),seconds:Math.round(route.manual.minutes*60)});
+  }
   // All offsets now refer to the new route origin. Clear obsolete pickup ETAs.
   await db.execute("UPDATE TRIP_STOPS SET ETA_OFFSET_SECONDS = NULL WHERE TRIP_ID = :trip AND STATUS <> 'PENDING'", { trip: tripId });
   for (const [index, stop] of route.order.entries()) {
@@ -261,10 +273,10 @@ export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey
   const version = Number(trip.CURRENT_ROUTE_VERSION) + 1;
   await db.execute("UPDATE BUS_ROUTES SET STATUS = 'REPLACED' WHERE TRIP_ID = :id AND STATUS = 'ACTIVE'", { id: tripId });
   const routeId = await db.insert(`INSERT INTO BUS_ROUTES
-    (TRIP_ID, VERSION, REASON, ALGORITHM, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE,
+    (TRIP_ID, VERSION, REASON, ALGORITHM, TOTAL_DISTANCE_M, TOTAL_DURATION_S, POLYLINE, MATRIX_SOURCE, PLAN_KEY,
      START_LATITUDE, START_LONGITUDE, START_SOURCE)
-    VALUES (:trip, :version, :reason, :algorithm, :meters, :seconds, :polyline, :source, :startLat, :startLng, :startSource)`,
-  { trip: tripId, version, reason, algorithm: storedAlgorithm(route), meters: Math.round(route.optimized.km * 1000),
+    VALUES (:trip, :version, :reason, :algorithm, :meters, :seconds, :polyline, :source, :key, :startLat, :startLng, :startSource)`,
+  { trip: tripId, version, reason, key:fullPlan?randomUUID():null, algorithm: storedAlgorithm(route), meters: Math.round(route.optimized.km * 1000),
     seconds: Math.round(route.optimized.minutes * 60), polyline: route.encodedPolyline ?? null,
     source: route.matrixSource, startLat: start.lat, startLng: start.lng, startSource }, 'ROUTE_ID');
   for (const [index, stop] of route.order.entries()) {

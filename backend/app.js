@@ -7,6 +7,7 @@ import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraff
 import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
 import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
 import { reportAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
+import { persistentSessionStore, sessionLifetime } from './sessionStore.js';
 import { createTrafficMonitor } from './trafficMonitor.js';
 
 const sessionCall = (req, action) => new Promise((resolve, reject) =>
@@ -52,6 +53,7 @@ export function createApp(db, config) {
   });
   api.use(session({
     name: 'smartroute.sid', secret: config.secret, resave: false, saveUninitialized: false,
+    store: persistentSessionStore(db, session.Store),
     cookie: { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 },
   }));
   api.get('/health', async (_req, res) => {
@@ -67,8 +69,12 @@ export function createApp(db, config) {
       'SELECT USER_ID, USER_ROLE, NAME, PASSWORD_HASH FROM USERS WHERE LOWER(EMAIL) = :email AND IS_ACTIVE = 1', { email }));
     expect(row && await bcrypt.compare(password, row.PASSWORD_HASH), 'Invalid credentials.', 401);
     await sessionCall(req, 'regenerate');
-    req.session.actor = { id: row.USER_ID, role: row.USER_ROLE, name: row.NAME };
-    res.json({ role: row.USER_ROLE, name: row.NAME });
+    const lifetime=sessionLifetime(row.USER_ROLE,req.body?.remember===true);
+    req.session.actor = { id: Number(row.USER_ID), role: row.USER_ROLE, name: row.NAME };
+    req.session.expiresAt=Date.now()+lifetime;
+    req.session.cookie.maxAge=lifetime;
+    await sessionCall(req,'save');
+    res.json({id:String(row.USER_ID),role:row.USER_ROLE,name:row.NAME,expiresAt:req.session.expiresAt});
   });
   api.post('/auth/logout', async (req, res) => {
     plans.delete(req.sessionID);
@@ -77,10 +83,13 @@ export function createApp(db, config) {
   });
   api.use(async (req, _res, next) => {
     const actor = req.session.actor;
-    expect(actor, 'Sign in first.', 401);
+    expect(actor && Number.isFinite(req.session.expiresAt) && req.session.expiresAt>Date.now(), 'Sign in first. Your session may have expired.', 401);
     // Deactivated accounts cannot use a previously issued session.
     const active = await db.run(tx => first(tx, 'SELECT USER_ID, USER_ROLE, NAME FROM USERS WHERE USER_ID = :id AND IS_ACTIVE = 1', { id: actor.id }));
-    expect(active && active.USER_ROLE === actor.role, 'This account is no longer active.', 401);
+    if(!active || active.USER_ROLE!==actor.role) {
+      await sessionCall(req,'destroy');
+      return next(Object.assign(new Error('This account is no longer active.'),{status:401}));
+    }
     req.actor = { id: active.USER_ID, role: active.USER_ROLE, name: active.NAME };
     next();
   });
@@ -91,6 +100,7 @@ export function createApp(db, config) {
   const admin = authorize('admin');
   const driver = authorize('driver');
   const parent = authorize('parent');
+  api.get('/auth/me', (req,res)=>res.json({id:String(req.actor.id),role:req.actor.role,name:req.actor.name,expiresAt:req.session.expiresAt}));
   api.get('/dashboard', async (req, res) => {
     const result = await db.run(tx => dashboard(tx, req.actor, req.query.childId));
     res.json({ ...result, today: ammanDay() });
@@ -121,10 +131,14 @@ export function createApp(db, config) {
         hash = await bcrypt.hash(password, 10);
       }
       await saveAccount(tx, role, editing ? identifier(req.params.id) : null, req.body, hash);
+      if(editing && hash) await tx.execute('DELETE FROM APP_SESSIONS WHERE USER_ID=:id',{id:identifier(req.params.id)});
     };
     api.post(path, admin, adminUpdate(save(null)));
     api.patch(path + '/:id', admin, adminUpdate(save(true)));
-    api.delete(path + '/:id', admin, adminUpdate((tx, req) => removeAccount(tx, role, identifier(req.params.id))));
+    api.delete(path + '/:id', admin, adminUpdate(async (tx, req) => {
+      const id=identifier(req.params.id); await removeAccount(tx,role,id);
+      await tx.execute('DELETE FROM APP_SESSIONS WHERE USER_ID=:id',{id});
+    }));
   }
   api.get('/admin/analytics', admin, async (req, res) => {
     res.json(await db.run(tx => adminAnalytics(tx, req.actor, req.query)));
@@ -150,7 +164,10 @@ export function createApp(db, config) {
   });
   api.get('/admin/parent-inbox', admin, async (req,res)=>res.json(await db.run(tx=>adminParentInbox(tx,req.actor))));
   api.patch('/admin/parent-inbox/:id', admin, async (req,res)=>res.json(await db.run(async tx=>{
-    await reviewParentRequest(tx,req.actor,identifier(req.params.id),req.body);
+    await reviewParentRequest(tx,req.actor,identifier(req.params.id),req.body,async tripId=>{
+      try { await regenerateRemainingRoute(tx,tripId,buildRoute,config.googleKey,null,undefined,'ADMIN',true); }
+      catch(error){console.error('Location change replan:',error.message);expect(false,'Could not recalculate an affected planned trip. No location change was saved; please retry.',502);}
+    });
     return adminParentInbox(tx,req.actor);
   })));
   api.get('/admin/absences', admin, async(req,res)=>{

@@ -24,6 +24,7 @@ try {
     await tx.rows('SELECT REQUEST_ID FROM PARENT_REQUESTS LIMIT 0');
     await tx.rows('SELECT HISTORY_ID FROM PARENT_TRIP_HISTORY LIMIT 0');
     await tx.rows('SELECT APPROACHED_AT FROM TRIP_STOPS LIMIT 0');
+    await tx.rows('SELECT SID_HASH, USER_ID, SESSION_DATA, EXPIRES_AT_MS FROM APP_SESSIONS LIMIT 0');
     return tx.rows('SELECT current_database() AS DATABASE_NAME');
   });
   console.log('PostgreSQL Database Connected:', test[0].DATABASE_NAME);

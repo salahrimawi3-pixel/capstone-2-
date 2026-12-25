@@ -1,18 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ParentDashboard } from './ParentDashboard.jsx';
 import { AdminParentInbox } from './AdminParentInbox.jsx';
 import { PerformanceAnalytics } from './PerformanceAnalytics.jsx';
 import { Overview, Records, Routes } from './Admin.jsx';
-import { api, isDemo } from './api.js';
+import { api, isDemo, AUTH_EXPIRED_EVENT } from './api.js';
 import { DEMO_KEY, NAVIGATION } from './data.js';
 import { Landing, Login } from './PublicPages.jsx';
 import { DriverTrip, ParentTrip } from './TripViews.jsx';
+import { readPreference, writePreference, viewKey } from './sessionNavigation.js';
 import { retainNavigationSnapshot } from './liveNavigation.js';
 import './styles.css';
 
 function App() {
-  const [page, setPage] = useState('landing');
+  const [page, setPage] = useState(isDemo?'landing':'checking');
+  const [restoreError,setRestoreError]=useState('');
+  const [attempt,setAttempt]=useState(0);
+  const sessionRef=useRef(null);
   const [session, setSession] = useState(null);
   const [view, setView] = useState('');
   const [data, setData] = useState(null);
@@ -27,6 +31,67 @@ function App() {
   function notify(text) {
     setMessage({ text });
   }
+
+  function clearSession(next='login') {
+    sessionRef.current=null;
+    setSession(null);setData(null);setView('');setPage(next);
+  }
+
+  function loadDashboard(user,dashboard) {
+    const navigation=NAVIGATION[user.role];
+    if(!navigation)throw new Error('This account has an unsupported role.');
+    const allowed=navigation.map(([id])=>id);
+    sessionRef.current=user;
+    setSession(user);setData(dashboard);
+    setView(readPreference(viewKey(user),allowed,allowed[0]));
+    go('dashboard');
+  }
+  useEffect(()=>{
+    if(isDemo)return;
+    let alive=true;
+    setRestoreError('');setPage('checking');
+    async function restore(){
+      try{
+        const user=await api.session();
+        if(!alive)return;
+        if(!user){clearSession('landing');return;}
+        const dashboard=await api.dashboard(user.role);
+        if(alive)loadDashboard(user,dashboard);
+      }catch(error){
+        if(!alive)return;
+        if(error.status===401){clearSession('login');return;}
+        setRestoreError(error.message);
+      }
+    }
+    restore();
+    return()=>{alive=false;};
+  },[attempt]);
+
+  useEffect(()=>{
+    if(isDemo)return;
+    const expired=()=>{
+      if(!sessionRef.current)return;
+      clearSession('login');notify('Your session expired. Please sign in again.');
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT,expired);
+    return()=>window.removeEventListener(AUTH_EXPIRED_EVENT,expired);
+  },[]);
+  useEffect(()=>{
+    if(!session||isDemo)return;
+    const check=()=>{
+      if(Number.isFinite(session.expiresAt)&&session.expiresAt<=Date.now()&&sessionRef.current===session){
+        clearSession('login');notify('Your session expired. Please sign in again.');
+      }
+    };
+    check();
+    const interval=setInterval(check,1000);
+    document.addEventListener('visibilitychange',check);
+    return()=>{clearInterval(interval);document.removeEventListener('visibilitychange',check);};
+  },[session]);
+
+  useEffect(()=>{
+    if(session&&view&&NAVIGATION[session.role]?.some(([id])=>id===view))writePreference(viewKey(session),view);
+  },[session,view]);
 
   useEffect(() => {
     if (!message) return;
@@ -48,13 +113,8 @@ function App() {
   }, [session]);
 
   async function signedIn(user) {
-    const navigation = NAVIGATION[user.role];
-    if (!navigation) throw new Error('This account has an unsupported role.');
     const dashboard = await api.dashboard(user.role);
-    setData(dashboard);
-    setSession(user);
-    setView(navigation[0][0]);
-    go('dashboard');
+    loadDashboard(user,dashboard);
     notify(`Signed in as ${user.name}`);
   }
 
@@ -62,10 +122,9 @@ function App() {
     setSigningOut(true);
     try {
       await api.signOut();
-      setSession(null);
-      setData(null);
+      clearSession('landing');
       setMessage(null);
-      go('landing');
+      window.scrollTo(0,0);
     } catch (error) {
       notify(error.message);
     } finally {
@@ -73,16 +132,19 @@ function App() {
     }
   }
 
-  const refresh = async (childId) => {
+  const refresh = useCallback(async (childId) => {
+    if(!session)return;
     const updated = await api.dashboard(session.role, childId);
-    setData(previous => session.role === 'driver' ? retainNavigationSnapshot(previous, updated) : updated);
-  };
-  const props = { data, onSaved: setData, notify, refresh };
+    if(sessionRef.current===session)setData(previous => session.role === 'driver' ? retainNavigationSnapshot(previous, updated) : updated);
+  },[session]);
+  const onSaved=useCallback(updated=>{if(sessionRef.current===session)setData(updated);},[session]);
+  const props = { data, onSaved, notify, refresh, account:session };
   return (
     <>
+      {page === 'checking' && <main className="login"><div className="card" role="status"><h2>{restoreError?'Unable to restore your session':'Checking your session…'}</h2>{restoreError?<><p className="error">{restoreError}</p><p className="mu">Your session has not been cleared. Try again when the backend is available.</p><button className="btn pri" onClick={()=>setAttempt(n=>n+1)}>Retry</button></>:<p className="mu">Reconnecting to SmartRoute.</p>}</div></main>}
       {page === 'landing' && <Landing onSignIn={() => go('login')} />}
       {page === 'login' && <Login onBack={() => go('landing')} onSignedIn={signedIn} />}
-      {page === 'dashboard' && (
+      {page === 'dashboard' && session && data && NAVIGATION[session.role] && (
         <div className="app">
           <nav className="side" aria-label="Dashboard">
             <b>▲ SmartRoute</b>
@@ -114,7 +176,7 @@ function App() {
             {view === 'parent-inbox' && <AdminParentInbox {...props} />}
             {view === 'trip' && <DriverTrip {...props} />}
             {view === 'child' && (
-              isDemo ? <ParentTrip data={data} refresh={refresh} /> : <ParentDashboard data={data} />
+              isDemo ? <ParentTrip data={data} refresh={refresh} /> : <ParentDashboard data={data} account={session} />
             )}
           </main>
         </div>

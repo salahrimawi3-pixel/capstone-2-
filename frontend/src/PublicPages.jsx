@@ -162,6 +162,7 @@ export function Landing({ onSignIn }) {
 export function Login({ onBack, onSignedIn }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -171,7 +172,7 @@ export function Login({ onBack, onSignedIn }) {
     setError('');
     setBusy(true);
     try {
-      const user = await api.signIn(email.trim(), password);
+      const user = await api.signIn(email.trim(), password, remember);
       await onSignedIn(user);
     } catch (failure) {
       setError(failure.message);
@@ -225,6 +226,7 @@ export function Login({ onBack, onSignedIn }) {
             onChange={(event) => setPassword(event.target.value)}
             required
           />
+          {!isDemo&&<label className="check" style={{marginTop:12}}><input type="checkbox" checked={remember} onChange={event=>setRemember(event.target.checked)} disabled={busy}/> Keep me signed in for up to 30 days (driver and parent accounts)</label>}
           {error && (
             <p className="error" role="alert">
               {error}

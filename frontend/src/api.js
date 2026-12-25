@@ -10,11 +10,17 @@ import {
 import { optimize } from './optimizer.js';
 import { planWithRouteEngine, usesRouteEngine } from './routeEngine.js';
 
-const baseUrl = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const configuredApi = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+// Production HTTPS deployments use the Pages Functions first-party /api bridge.
+// Local Vite and demo workflows retain their existing configuration.
+const baseUrl = configuredApi && import.meta.env.PROD && typeof window !== 'undefined' && window.location.protocol === 'https:' ? '/api' : configuredApi;
 export const isDemo = !baseUrl;
+export const AUTH_EXPIRED_EVENT='smartroute:auth-expired';
+let authGeneration=0;
 export const usesOptimizer = isDemo && usesRouteEngine;
 
 async function request(path, { method = 'GET', body } = {}) {
+  const generation=authGeneration;
   let response;
   try {
     response = await fetch(baseUrl + path, {
@@ -30,7 +36,11 @@ async function request(path, { method = 'GET', body } = {}) {
     throw new Error('Could not reach the app API. Check that the Node server is running and the API URL is correct.');
   }
   const data = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.message || (response.status === 502 ? 'The Node API is unavailable. Check the backend server and port.' : null) || `Request failed (${response.status}).`);
+  if (!response.ok) {
+    const error=Object.assign(new Error(data?.message || (response.status === 502 ? 'The Node API is unavailable. Check the backend server and port.' : null) || `Request failed (${response.status}).`),{status:response.status});
+    if(response.status===401 && generation===authGeneration && !path.startsWith('/auth/') && typeof window!=='undefined')window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+    throw error;
+  }
   if (response.status !== 204 && data === null)
     throw new Error('The server returned an invalid JSON response.');
   return data;
@@ -217,8 +227,16 @@ const demo = {
 };
 
 const server = {
-  signIn: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
-  signOut: () => request('/auth/logout', { method: 'POST' }),
+  signIn: async (email,password,remember=false) => {
+    const user=await request('/auth/login',{method:'POST',body:{email,password,remember}});
+    authGeneration++;
+    return user;
+  },
+  signOut: async () => { await request('/auth/logout',{method:'POST'});authGeneration++; },
+  session: async () => {
+    try { return await request('/auth/me'); }
+    catch(error) { if(error.status===401)return null;throw error; }
+  },
   dashboard: (_role, childId) => request(childId ? '/dashboard?childId=' + encodeURIComponent(childId) : '/dashboard'),
   saveStudent: ({ id, ...body }) =>
     request(id ? `/students/${encodeURIComponent(id)}` : '/students', {

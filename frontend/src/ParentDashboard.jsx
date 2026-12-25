@@ -1,3 +1,4 @@
+import { readPreference, writePreference } from './sessionNavigation.js';
 import { useEffect, useRef, useState } from 'react';
 import { api, isDemo } from './api.js';
 import { googleMapsConfigured, googleMapId, loadLibraries, authFailureEvent } from './DriverRouteMap.jsx';
@@ -60,8 +61,11 @@ function RequestForm({child,kind,onClose,onSaved}) {
   </form></Modal>;
 }
 
-export function ParentDashboard({data:initial}) {
-  const [data,setData]=useState(initial),[selected,setSelected]=useState(initial.child?.id??''),[tab,setTab]=useState('today');
+export function ParentDashboard({data:initial,account}) {
+  const prefix='smartroute:parent:'+account?.id;
+  const available=(initial.children??[]).map(c=>c.id);
+  const [data,setData]=useState(initial),[selected,setSelected]=useState(()=>readPreference(prefix+':child',available,initial.child?.id??'')),[tab,setTab]=useState(()=>readPreference(prefix+':tab',['today','history','requests'],'today'));
+  useEffect(()=>{writePreference(prefix+':child',selected);writePreference(prefix+':tab',tab);},[selected,tab,prefix]);
   const [error,setError]=useState(''),[fresh,setFresh]=useState(Date.now()),[now,setNow]=useState(Date.now()),[modal,setModal]=useState(null);
   const [history,setHistory]=useState(null),[requests,setRequests]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const [absenceDate,setAbsenceDate]=useState(initial.today),[enabled,setEnabled]=useState(false);

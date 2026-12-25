@@ -141,3 +141,49 @@ await updateTrip(db,driver,{action:'reset',tripId:id},routeBuilder,'test');
 assert.equal((await parentHistory(db,parent,'1')).length,1,'history survives reset');
 assert.equal((await dashboard(db,driver)).trip.route.order.some(s=>s.id==='2'),false);
 console.log('PASS: guardian privacy, GPS/ETA/remaining stops, approach/pickup/arrival alerts, future and active absence, atomic replan and duplicate suppression, issue and location review, durable history.');
+
+// Upcoming PLANNED trips must be updated atomically; expired PLANNED rows
+// are historical/unstarted and cannot block a location approval.
+const currentStudents=(await students(db)).map(s=>({id:s.id,name:s.name,area:s.area,lat:s.lat,lng:s.lng}));
+const futureRoute=await routeBuilder(school,school,currentStudents.filter(s=>s.id!=='2'));
+const future=await savePlan(db,{bus:{id:'1',driverId:1,schoolId:1,school},day:day(1),route:futureRoute,id:'planned-future'});
+const pastRoute=await routeBuilder(school,school,currentStudents);
+const past=await savePlan(db,{bus:{id:'1',driverId:1,schoolId:1,school},day:day(2),route:pastRoute,id:'expired-plan'});
+sqlite.prepare('UPDATE TRIPS SET TRIP_DATE=? WHERE TRIP_ID=?').run(day(-1),past);
+const pastVersion=sqlite.prepare('SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID=?').get(past).CURRENT_ROUTE_VERSION;
+const todayVersion=sqlite.prepare('SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID=?').get(id).CURRENT_ROUTE_VERSION;
+await createParentRequest(db,parent,{childId:'1',kind:'LOCATION',message:'Another move',address:'Updated address',lat:31.962,lng:35.913});
+const revisedRequest=(await parentRequests(db,parent,'1')).find(r=>r.status==='PENDING');
+const approval={status:'APPROVED',note:'Approved new address'};
+const regenerate = tripId=>regenerateRemainingRoute(db,tripId,routeBuilder,'test',null,undefined,'ADMIN',true);
+let attempted=0;
+await assert.rejects(tx(()=>reviewParentRequest(db,admin,Number(revisedRequest.id),approval,async tripId=>{
+  attempted++;
+  if(attempted===2)throw new Error('route service failed');
+  await regenerate(tripId);
+})),/route service failed/);
+assert.equal(attempted,2);
+assert.equal((await students(db)).find(s=>s.id==='1').area,'New address');
+assert.equal((await parentRequests(db,parent,'1')).find(r=>r.id===revisedRequest.id).status,'PENDING');
+assert.equal(sqlite.prepare('SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID=?').get(id).CURRENT_ROUTE_VERSION,todayVersion);
+const beforeApproval=calls.length;
+await tx(()=>reviewParentRequest(db,admin,Number(revisedRequest.id),approval,regenerate));
+assert.equal(calls.length-beforeApproval,2);
+assert.equal((await students(db)).find(s=>s.id==='1').area,'Updated address');
+for(const tripId of [id,future]){
+  const row=sqlite.prepare('SELECT ADDRESS,LATITUDE FROM TRIP_STOPS WHERE TRIP_ID=? AND STUDENT_ID=1').get(tripId);
+  assert.equal(row.ADDRESS,'Updated address');assert.equal(row.LATITUDE,31.962);
+  const latest=sqlite.prepare('SELECT PLAN_KEY,REASON,VERSION FROM BUS_ROUTES WHERE TRIP_ID=? ORDER BY VERSION DESC LIMIT 1').get(tripId);
+  assert.equal(latest.REASON,'ADMIN');assert.ok(latest.PLAN_KEY);
+}
+assert.equal(sqlite.prepare('SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID=?').get(past).CURRENT_ROUTE_VERSION,pastVersion);
+assert.equal(sqlite.prepare('SELECT ADDRESS FROM TRIP_STOPS WHERE TRIP_ID=? AND STUDENT_ID=1').get(past).ADDRESS,'New address');
+await assert.rejects(reviewParentRequest(db,admin,Number(revisedRequest.id),approval,regenerate),/already been reviewed/);
+// Child 2 is absent today and omitted tomorrow, but still exists in the expired plan.
+await createParentRequest(db,parent,{childId:'2',kind:'LOCATION',message:'Moved home',address:'New B',lat:31.963,lng:35.914});
+const bRequest=(await parentRequests(db,parent,'2')).find(r=>r.status==='PENDING');
+const beforeB=calls.length;
+await tx(()=>reviewParentRequest(db,admin,Number(bRequest.id),approval,regenerate));
+assert.equal(calls.length,beforeB);
+assert.equal((await students(db)).find(s=>s.id==='2').area,'New B');
+console.log('PASS: approval ignores expired planned trips, recalculates two upcoming plans and their comparable baselines, rolls back all updates on failure, and skips absent students.');
