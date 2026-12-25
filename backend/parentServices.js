@@ -32,20 +32,20 @@ export async function reportAbsence(db, actor, body, replan) {
   expect(locked?.BUS_ID === bus,'Bus assignment changed. Refresh and retry.',409);
   await ownedChild(db,actor,student);
   if (await first(db,"SELECT STUDENT_ID FROM PARENT_ABSENCES WHERE STUDENT_ID = :student AND ABSENCE_DATE = TO_DATE(:day, 'YYYY-MM-DD')",{student,day})) return {status:'already_reported'};
-  const trip = await first(db,`SELECT t.TRIP_ID,t.STATUS,x.STATUS AS STOP_STATUS FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID = t.TRIP_ID
-    WHERE t.BUS_ID = :bus AND t.TRIP_DATE = TO_DATE(:day, 'YYYY-MM-DD') AND t.TRIP_TYPE = 'MORNING' AND x.STUDENT_ID = :student AND t.STATUS <> 'CANCELLED'`,{bus,day,student});
-  if (trip) {
+  const trips = await db.rows(`SELECT t.TRIP_ID,t.STATUS,t.TRIP_TYPE,x.STATUS AS STOP_STATUS FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID = t.TRIP_ID
+    WHERE t.BUS_ID = :bus AND t.TRIP_DATE = TO_DATE(:day, 'YYYY-MM-DD') AND x.STUDENT_ID = :student AND t.STATUS <> 'CANCELLED' ORDER BY t.TRIP_ID`,{bus,day,student});
+  for (const trip of trips) {
     const current = await first(db,'SELECT STATUS FROM TRIPS WHERE TRIP_ID = :id FOR UPDATE',{id:trip.TRIP_ID});
     const stop = await first(db,'SELECT STATUS FROM TRIP_STOPS WHERE TRIP_ID = :id AND STUDENT_ID = :student',{id:trip.TRIP_ID,student});
     trip.STATUS=current.STATUS;
-    expect(['PLANNED','IN_PROGRESS'].includes(current.STATUS) && stop?.STATUS === 'PENDING','Absence cannot be reported after pickup or trip completion.',409);
+    expect((current.STATUS === 'PLANNED' || (current.STATUS === 'IN_PROGRESS' && trip.TRIP_TYPE !== 'AFTERNOON')) && stop?.STATUS === 'PENDING','A full-day absence cannot be reported after pickup, afternoon boarding or trip completion. Contact the school.',409);
   }
   await db.execute("INSERT INTO PARENT_ABSENCES (STUDENT_ID, ABSENCE_DATE, REPORTED_BY) VALUES (:student, TO_DATE(:day, 'YYYY-MM-DD'), :parent)",{student,day,parent:actor.id});
-  if (trip) {
+  for (const trip of trips) {
     await db.execute("UPDATE TRIP_STOPS SET STATUS = 'ABSENT', ETA_OFFSET_SECONDS = NULL WHERE TRIP_ID = :id AND STUDENT_ID = :student AND STATUS = 'PENDING'",{id:trip.TRIP_ID,student});
     await replan(trip.TRIP_ID, trip.STATUS);
   }
-  return {status:trip?'route_updated':'reported'};
+  return {status:trips.length?'route_updated':'reported'};
 }
 
 const requestRow = r => ({ id:String(r.REQUEST_ID),childId:String(r.STUDENT_ID),child:r.CHILD_NAME, parent:r.PARENT_NAME,
@@ -133,21 +133,21 @@ export async function archiveParentHistory(db,tripId) {
 export async function parentHistory(db,actor,childId) {
   const child=await ownedChild(db,actor,childId);
   const rows=await db.rows(`SELECT h.TRIP_ID,TO_CHAR(h.TRIP_DATE, 'YYYY-MM-DD') AS DAY,h.BUS_ID,h.PLATE,h.STATUS,
-    CAST(h.PICKUP_AT AS TEXT) AS PICKUP,CAST(h.FINISHED_AT AS TEXT) AS FINISHED
-    FROM PARENT_TRIP_HISTORY h WHERE h.STUDENT_ID=:student
+    t.TRIP_TYPE, CAST(CASE WHEN t.TRIP_TYPE='AFTERNOON' AND h.STATUS='DROPPED' THEN h.STARTED_AT ELSE h.PICKUP_AT END AS TEXT) AS PICKUP,CAST(CASE WHEN t.TRIP_TYPE='AFTERNOON' THEN h.PICKUP_AT ELSE h.FINISHED_AT END AS TEXT) AS FINISHED
+    FROM PARENT_TRIP_HISTORY h JOIN TRIPS t ON t.TRIP_ID=h.TRIP_ID WHERE h.STUDENT_ID=:student
     UNION ALL
     SELECT t.TRIP_ID,TO_CHAR(t.TRIP_DATE, 'YYYY-MM-DD') AS DAY,t.BUS_ID,b.PLATE_NUMBER,x.STATUS,
-    CAST(x.ACTUAL_TIME AS TEXT),CAST(t.FINISHED_AT AS TEXT)
+    t.TRIP_TYPE, CAST(CASE WHEN t.TRIP_TYPE='AFTERNOON' AND x.STATUS='DROPPED' THEN t.STARTED_AT ELSE x.ACTUAL_TIME END AS TEXT),CAST(CASE WHEN t.TRIP_TYPE='AFTERNOON' THEN x.ACTUAL_TIME ELSE t.FINISHED_AT END AS TEXT)
     FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID=t.TRIP_ID JOIN BUSES b ON b.BUS_ID=t.BUS_ID
     WHERE x.STUDENT_ID=:student AND t.STATUS='COMPLETED' AND NOT EXISTS(SELECT 1 FROM PARENT_TRIP_HISTORY h WHERE h.TRIP_ID=t.TRIP_ID AND h.STUDENT_ID=x.STUDENT_ID AND h.STARTED_AT=t.STARTED_AT)
     UNION ALL
-    SELECT NULL AS TRIP_ID,TO_CHAR(a.ABSENCE_DATE, 'YYYY-MM-DD') AS DAY,s.BUS_ID,b.PLATE_NUMBER,'REPORTED_ABSENT' AS STATUS,NULL AS PICKUP,NULL AS FINISHED
+    SELECT NULL AS TRIP_ID,TO_CHAR(a.ABSENCE_DATE, 'YYYY-MM-DD') AS DAY,s.BUS_ID,b.PLATE_NUMBER,'REPORTED_ABSENT' AS STATUS,NULL AS TRIP_TYPE,NULL AS PICKUP,NULL AS FINISHED
     FROM PARENT_ABSENCES a JOIN STUDENTS s ON s.STUDENT_ID=a.STUDENT_ID LEFT JOIN BUSES b ON b.BUS_ID=s.BUS_ID
     WHERE a.STUDENT_ID=:student AND a.ABSENCE_DATE <= TO_DATE(:today, 'YYYY-MM-DD')
     AND NOT EXISTS(SELECT 1 FROM PARENT_TRIP_HISTORY h WHERE h.STUDENT_ID=a.STUDENT_ID AND h.TRIP_DATE=a.ABSENCE_DATE)
     AND NOT EXISTS(SELECT 1 FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID=t.TRIP_ID WHERE x.STUDENT_ID=a.STUDENT_ID AND t.TRIP_DATE=a.ABSENCE_DATE AND t.STATUS='COMPLETED')
     ORDER BY DAY DESC, FINISHED DESC FETCH FIRST 100 ROWS ONLY`,{student:child.STUDENT_ID,today:parentToday()});
-  return rows.map((r,i)=>({id:String(r.TRIP_ID)+'-'+i,date:r.DAY,bus:String(r.BUS_ID),plate:r.PLATE,status:r.STATUS,pickup:r.PICKUP,arrival:r.STATUS==='DROPPED'?r.FINISHED:null}));
+  return rows.map((r,i)=>({id:String(r.TRIP_ID)+'-'+i,date:r.DAY,bus:String(r.BUS_ID),plate:r.PLATE,type:r.TRIP_TYPE,status:r.STATUS,pickup:r.PICKUP,arrival:r.STATUS==='DROPPED'?r.FINISHED:null}));
 }
 
 // Called only after a validated GPS fix is stored for the assigned active trip.
@@ -188,14 +188,18 @@ export async function parentTripDetails(db,child,tripRow,trip,now=Date.now()) {
     // Do not present a countdown that has expired as "arrived". No extra API call.
     if(seconds!=null&&calculatedAge!=null&&Number(seconds)>calculatedAge&&calculatedAge<=300) eta=Math.ceil((Number(seconds)-calculatedAge)/60);
   }
+  const afternoon=tripRow?.TRIP_TYPE==='AFTERNOON';
   const notifications=[];
   const add=(type,message,time)=>{if(time) notifications.push({id:(tripRow?.TRIP_ID??'')+'-'+type+'-'+time,type,message,time});};
-  if(own?.STATUS==='PENDING'||own?.STATUS==='PICKED_UP'||own?.STATUS==='DROPPED') add('approaching','Bus is approaching your pickup location.',own.APPROACHED);
-  add('pickup','Your child was picked up.',own?.PICKUP);
+  if(own?.STATUS==='PENDING'||own?.STATUS==='PICKED_UP'||own?.STATUS==='DROPPED') add('approaching',afternoon?'Bus is approaching your home.':'Bus is approaching your pickup location.',own.APPROACHED);
+  if(afternoon && own && own.STATUS!=='ABSENT' && tripRow?.STARTED_AT){
+    const departure=await first(db,'SELECT CAST(STARTED_AT AS TEXT) AS STARTED FROM TRIPS WHERE TRIP_ID=:id',{id:tripRow.TRIP_ID});
+    add('departure','Your child left school on the bus.',departure?.STARTED);
+  } else if(!afternoon) add('pickup','Your child was picked up.',own?.PICKUP);
   // Retrieve local wall-clock finish time without depending on Node host timezone.
   if(own?.STATUS==='DROPPED'){
     const finish=await first(db,'SELECT CAST(FINISHED_AT AS TEXT) AS FINISHED FROM TRIPS WHERE TRIP_ID=:id',{id:tripRow.TRIP_ID});
-    add('arrival','Your child arrived at school.',finish?.FINISHED);
+    add('arrival',afternoon?'Your child was dropped off at home.':'Your child arrived at school.',afternoon?own.PICKUP:finish?.FINISHED);
   }
   for(const a of absences) add('absence-'+a.date,'Absence reported for '+a.date+'.',a.reported);
   const useSnapshot=own && ['PLANNED','IN_PROGRESS'].includes(tripRow?.STATUS) && ['PENDING','PICKED_UP'].includes(own.STATUS);

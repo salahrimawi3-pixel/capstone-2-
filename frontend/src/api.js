@@ -136,6 +136,7 @@ const demo = {
       else data.drivers.push({ ...driver, id: nextId(data.drivers, 'D-', 1, 2) });
     });
   },
+  async saveSchool({id,...school}) { return changeDemo('admin',data=>{data.schools??=[];if(id)data.schools=data.schools.map(s=>s.id===id?{...s,...school}:s);else data.schools.push({...school,id:nextId(data.schools,'SCH-',1,2)});}); },
   async saveBus({ id, ...bus }) {
     return changeDemo('admin', data => {
       if (id) data.buses = data.buses.map(item => item.id === id ? { ...item, ...bus } : item);
@@ -237,7 +238,7 @@ const server = {
     try { return await request('/auth/me'); }
     catch(error) { if(error.status===401)return null;throw error; }
   },
-  dashboard: (_role, childId) => request(childId ? '/dashboard?childId=' + encodeURIComponent(childId) : '/dashboard'),
+  dashboard: (_role, childId, tripId, tripType) => { const query=new URLSearchParams(); if(childId)query.set('childId',childId);if(tripId)query.set('tripId',tripId);if(tripType)query.set('tripType',tripType);return request('/dashboard'+(query.size?'?'+query:'')); },
   saveStudent: ({ id, ...body }) =>
     request(id ? `/students/${encodeURIComponent(id)}` : '/students', {
       method: id ? 'PATCH' : 'POST',
@@ -245,10 +246,11 @@ const server = {
     }),
   deleteStudent: (id) => request(`/students/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   saveDriver: ({ id, ...body }) => request(id ? `/drivers/${encodeURIComponent(id)}` : '/drivers', { method: id ? 'PATCH' : 'POST', body }),
+  saveSchool: ({id,...body}) => request(id ? '/schools/'+encodeURIComponent(id) : '/schools',{method:id?'PATCH':'POST',body}),
   saveBus: ({ id, ...body }) => request(id ? `/buses/${encodeURIComponent(id)}` : '/buses', { method: id ? 'PATCH' : 'POST', body }),
   saveParent: ({ id, ...body }) => request(id ? `/parents/${encodeURIComponent(id)}` : '/parents', { method: id ? 'PATCH' : 'POST', body }),
   deleteRecord: (type, id) => {
-    if (!['students','drivers','buses','parents'].includes(type)) throw new Error('Invalid record type.');
+    if (!['students','drivers','buses','parents','schools'].includes(type)) throw new Error('Invalid record type.');
     return request(`/${type}/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
   readTrip: id => request(`/trips/${encodeURIComponent(id)}`),
@@ -271,8 +273,8 @@ const server = {
       method: 'POST',
       body: { busId, studentIds, traffic, planId: route.id },
     }),
-  updateTrip: (action, studentId, tripId, location) =>
-    request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId, location } }),
+  updateTrip: (action, studentId, tripId, location, confirmBoarding) =>
+    request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId, location, confirmBoarding } }),
   rerouteNavigation: (tripId, version, targetId, location) =>
     request('/driver/trip/navigation-reroute', { method: 'POST', body: { tripId, version, targetId, location } }),
   checkTraffic: (tripId, version, location) =>

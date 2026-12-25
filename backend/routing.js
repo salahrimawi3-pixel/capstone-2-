@@ -95,14 +95,22 @@ export async function refreshNavigationLeg(origin, target, key) {
   return leg;
 }
 
-export async function buildRoute(depot, school, stops, key) {
-  const points = [depot, ...stops, school];
-  const matrix = await getMatrix(points, key);
+export async function buildRoute(depot, school, stops, key, tripType = 'MORNING') {
+  const afternoon = tripType === 'AFTERNOON';
+  const points = [depot, ...stops, ...(afternoon ? [] : [school])];
+  const matrix = await getMatrix(points, afternoon && !stops.length ? null : key);
+  // An imaginary zero-cost terminal makes every possible last home eligible.
+  // It is never sent to Google or drawn on the map.
+  if (afternoon) {
+    const zero = {km:0, minutes:0};
+    for (const row of matrix) row.push(zero);
+    matrix.push(Array(points.length+1).fill(zero));
+  }
   const end = points.length - 1;
   const manualOrder = stops.map((_, i) => i + 1);
   const { order, method, evaluated } = optimizePickupOrder(matrix);
   function summarize(indices) {
-    const sequence = [0, ...indices, end];
+    const sequence = [0, ...indices, ...(afternoon ? [] : [end])];
     let km = 0;
     let minutes = 0;
     const arrivalMinutes = sequence.slice(1).map((point, i) => {
@@ -117,11 +125,11 @@ export async function buildRoute(depot, school, stops, key) {
   const manual = summarize(manualOrder);
   const source = key ? 'Google Routes · traffic-aware estimates' : 'Haversine · estimated travel times';
   const solver = method === 'exact' ? `Exact search (${evaluated} orders checked)` : 'Nearest Neighbor + 2-opt';
-  const route = { order: optimized.order, path: optimized.path, optimized, manual, endsAtSchool: true,
+  const route = { order: optimized.order, path: optimized.path, optimized, manual, endsAtSchool: !afternoon, tripType,
     optimization: { method, evaluated }, matrixSource: `${source} · ${solver}` };
-  if (key) {
+  if (key && (!afternoon || stops.length)) {
     const data = await google('computeRoutes', {
-      origin: waypoint(depot), destination: waypoint(school), intermediates: route.order.map(waypoint),
+      origin: waypoint(depot), destination: waypoint(afternoon ? route.order.at(-1) : school), intermediates: (afternoon ? route.order.slice(0,-1) : route.order).map(waypoint),
       travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
       extraComputations: ['TRAFFIC_ON_POLYLINE'],
       polylineQuality: 'HIGH_QUALITY',
@@ -143,10 +151,12 @@ export async function buildRoute(depot, school, stops, key) {
 
 // A lightweight traffic check for the CURRENT pickup order only. No matrix,
 // polyline or Enterprise traffic-on-polyline computation is requested here.
-export async function checkOrderedRouteTraffic(origin, school, stops, key) {
+export async function checkOrderedRouteTraffic(origin, school, stops, key, tripType = 'MORNING') {
+  const afternoon = tripType === 'AFTERNOON';
+  if (afternoon && !stops.length) throw new Error('All drop-offs completed.');
   if (!key) throw new Error('Google Routes is not configured.');
   const data = await google('computeRoutes', {
-    origin: waypoint(origin), destination: waypoint(school), intermediates: stops.map(waypoint),
+    origin: waypoint(origin), destination: waypoint(afternoon ? stops.at(-1) : school), intermediates: (afternoon ? stops.slice(0,-1) : stops).map(waypoint),
     travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE_OPTIMAL',
   }, 'routes.duration,routes.staticDuration,routes.distanceMeters', key);
   const route = data.routes?.[0];

@@ -141,7 +141,7 @@ function FleetSection() {
   return <section className="card analytics-section">
     <div className="row"><div><h3>Live fleet tracking</h3><p className="mu">Updates every 15 seconds while open</p></div><Button onClick={() => refreshRef.current?.()}>Refresh</Button></div>
     <div className="fleet-summary">
-      <span><strong>{buses.length}</strong> buses</span><span><strong>{active.length}</strong> active trips</span><span><strong>{buses.filter(bus => bus.tracking === 'live').length}</strong> GPS live</span><span><strong>{active.reduce((n, bus) => n + bus.picked, 0)}</strong> picked up</span>
+      <span><strong>{buses.length}</strong> buses</span><span><strong>{active.length}</strong> active trips</span><span><strong>{buses.filter(bus => bus.tracking === 'live').length}</strong> GPS live</span><span><strong>{active.reduce((n, bus) => n + bus.picked, 0)}</strong> student stops served</span>
     </div>
     {receivedAt > 0 && <p className="mu fleet-timestamp">Updated: {clock(receivedAt)}</p>}
     {error && <p className="error" role="alert">Fleet connection: {error}. Older fixes will be marked stale.</p>}
@@ -154,7 +154,7 @@ function FleetSection() {
           <span className="row"><strong>Bus {bus.id} · {bus.plate}</strong><span className={`fleet-state ${bus.tracking}`}>{statusLabels[bus.tracking]}</span></span>
           <span className="mu">{bus.driver || 'Unassigned driver'} · {bus.school || 'School'}</span>
           {bus.tripId && <><span className="fleet-progress"><span style={{ width: Math.min(100, bus.total ? bus.picked / bus.total * 100 : 0) + '%' }}/></span>
-            <span>{bus.picked}/{bus.total} picked up · {bus.pending} pending</span></>}
+            <span>{bus.type==='AFTERNOON'?'Afternoon':'Morning'} · {bus.picked}/{bus.total} {bus.type==='AFTERNOON'?'dropped off':'picked up'} · {bus.pending} pending</span></>}
           {bus.location && <small className="mu">Fix {clock(bus.location.timestamp)} · ±{Math.round(bus.location.accuracy)} m</small>}
           {!bus.location && <small className="mu">No recent GPS location</small>}
         </button>)}
@@ -178,6 +178,7 @@ function CompareBars({ label, manual, optimized, format }) {
 export function PerformanceAnalytics({ data }) {
   const [days, setDays] = useState(30);
   const [bus, setBus] = useState('');
+  const [type,setType]=useState('');
   const [report, setReport] = useState(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -192,7 +193,7 @@ export function PerformanceAnalytics({ data }) {
     return () => { alive = false; };
   }, [days, bus, refresh]);
   if (isDemo) return <div className="card"><h2>Performance analytics</h2><p>Connect the production backend to see real route comparisons and driver GPS. Demo positions are not shown as live.</p></div>;
-  const trips = report?.trips ?? [];
+  const trips = (report?.trips ?? []).filter(t=>!type||t.type===type);
   const totals = summarizeAnalytics(trips);
   const has = totals.comparable > 0;
   return <div className="analytics-page">
@@ -203,6 +204,7 @@ export function PerformanceAnalytics({ data }) {
         <div className="analytics-filters">
           <label>Period<select value={days} onChange={event => setDays(Number(event.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option></select></label>
           <label>Bus<select value={bus} onChange={event => setBus(event.target.value)}><option value="">All buses</option>{data.buses.map(item => <option key={item.id} value={item.id}>Bus {item.id} · {item.plate}</option>)}</select></label>
+          <label>Trip type<select value={type} onChange={e=>setType(e.target.value)}><option value="">All trips</option><option value="MORNING">Morning</option><option value="AFTERNOON">Afternoon</option></select></label>
           <Button onClick={() => setRefresh(n => n + 1)} disabled={loading}>Refresh</Button>
         </div>
       </div>
@@ -216,13 +218,13 @@ export function PerformanceAnalytics({ data }) {
         {has ? <div className="grid g2"><CompareBars label="Total planned travel time" manual={totals.manualSeconds} optimized={totals.optimizedSeconds} format={duration}/><CompareBars label="Total planned road distance" manual={totals.manualMeters} optimized={totals.optimizedMeters} format={distance}/></div> :
           <p className="mu">Save an optimized trip to see estimated savings.</p>}
         <p className="mu">Estimated savings compare the original planned routes before pickups and reroutes.</p>
-        <div className="analytics-summary"><span>Completed-trip pickups <strong>{totals.completedStops}/{totals.scheduledStops}</strong></span><details className="route-details"><summary>Routing activity</summary><p>{totals.trafficChecks} traffic checks · {totals.trafficReroutes} reoptimization attempts · {totals.navigationRequests} wrong-turn requests (including failed attempts)</p></details></div>
+        <div className="analytics-summary"><span>Completed-trip student stops <strong>{totals.completedStops}/{totals.scheduledStops}</strong></span><details className="route-details"><summary>Routing activity</summary><p>{totals.trafficChecks} traffic checks · {totals.trafficReroutes} reoptimization attempts · {totals.navigationRequests} wrong-turn requests (including failed attempts)</p></details></div>
         <h3 className="spaced">Trip performance</h3>
         <div className="sc">{trips.length ? <Table columns={[
-          ['Trip', 'id'], ['Date', 'date'], ['Bus', 'bus'], ['Status', 'status'], ['Stops', 'stops'],
+          ['Trip', 'id'], ['Date', 'date'], ['Bus', 'bus'], ['Trip type','typeText'], ['Status', 'status'], ['Stops', 'stops'],
           ['Manual km', 'manualKm'], ['Optimized km', 'optimizedKm'], ['Manual min', 'manualMin'], ['Optimized min', 'optimizedMin'],
           ['Saved min', 'saved'], ['Actual elapsed min', 'actual'], ['Algorithm', 'algorithm'], ['Source', 'source']
-        ]} rows={trips.map(row => ({ ...row, manualKm: row.comparable ? fmt(row.manualMeters / 1000) : '—',
+        ]} rows={trips.map(row => ({ ...row, typeText:row.type==='AFTERNOON'?'Afternoon':'Morning',manualKm: row.comparable ? fmt(row.manualMeters / 1000) : '—',
           optimizedKm: row.comparable ? fmt(row.optimizedMeters / 1000) : '—', manualMin: row.comparable ? fmt(row.manualSeconds / 60) : '—',
           optimizedMin: row.comparable ? fmt(row.optimizedSeconds / 60) : '—',
           saved: row.comparable ? fmt((row.manualSeconds - row.optimizedSeconds) / 60) : '—',

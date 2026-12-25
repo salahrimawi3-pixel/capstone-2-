@@ -325,7 +325,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       if (!active || authFailed) return;
 
       const geometry = navigation ? shape?.points ?? [] : encodedPolyline ? encoding.decodePath(encodedPolyline) : path.map(point);
-      if (!navigation && geometry.length < 2) throw new Error('Missing route geometry.');
+      if (!navigation && geometry.length < 1) throw new Error('Missing route geometry.');
       const map = (mapRef.current ??= new Map(host.current, {
         center: point(SCHOOL),
         zoom: 12,
@@ -348,10 +348,10 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
         ...order.map((stop, index) => ({
           position: stop,
           label: String(index + 1),
-          title: `Stop ${index + 1} · ${stop.area || 'Pickup'}`,
+          title: `Stop ${index + 1} · ${stop.area || 'Student home'}`,
           color: '#2563eb',
         })),
-        { position: path.at(-1), label: 'S', title: route.school?.n ?? SCHOOL.n, color: '#0f766e' },
+        ...(route.endsAtSchool!==false?[{ position: path.at(-1), label: 'S', title: route.school?.n ?? SCHOOL.n, color: '#0f766e' }]:[]),
       ];
       markers = stops.map(({ position, label, title, color }) => {
         const coordinates = point(position);
@@ -581,7 +581,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       {fullscreen && navigation && <div className="navigation-fullscreen-actions">
         <span>Next stop: {nextTarget?.name ?? nextTarget?.n ?? 'School'}<small>Confirm only when safely parked.</small></span>
         <button type="button" className="btn pri" disabled={busy || !nextTarget} onClick={onConfirmStop}>
-          {busy ? 'Updating…' : targetId == null ? 'Finish at school' : 'Confirm pickup'}
+          {busy ? 'Updating…' : targetId == null ? 'Finish at school' : route.tripType==='AFTERNOON'?'Confirm drop-off':'Confirm pickup'}
         </button>
       </div>}
       {status === 'ready' && encodedPolyline && hasTraffic && (!navigation || shape) && (
@@ -603,7 +603,7 @@ function TrafficLegend({ navigation, hasTraffic, trafficSnapshot }) {
 }
 
 export function DriverRouteMap({ route, focusedId, onSelect, navigation = false, nextTarget, liveLocation, liveStatus, tripId, busy, tripError, onNavigationReroute, onConfirmStop }) {
-  if (apiKey && route.endsAtSchool !== false) return <GoogleRouteMap route={route} focusedId={focusedId} navigation={navigation}
+  if (apiKey && (route.endsAtSchool !== false || route.tripType==='AFTERNOON')) return <GoogleRouteMap route={route} focusedId={focusedId} navigation={navigation}
     nextTarget={nextTarget} liveLocation={liveLocation} liveStatus={liveStatus} tripId={tripId} busy={busy} tripError={tripError}
     onNavigationReroute={onNavigationReroute} onConfirmStop={onConfirmStop} />;
   if (navigation) return <><p className="mu map-legend">Embedded Google Maps is unavailable. Use the next-stop details below.</p>{nextTarget && <DirectionsLink destination={nextTarget} />}</>;

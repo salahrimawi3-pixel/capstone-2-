@@ -26,12 +26,15 @@ const columns = {
     ['ID', 'id'],
     ['Plate', 'plate'],
     ['Capacity', 'cap'],
-    ['Starting location', 'start'],
+    ['School', 'start'],
+    ['Driver','driverName'],
   ],
+  schools: [['ID','id'],['School','name'],['Address','address'],['Start','startTime'],['End','endTime']],
   parents: [['ID', 'id'], ['Name', 'name'], ['Email', 'email'], ['Phone', 'phone'], ['Linked students', 'children']],
   history: [
     ['ID', 'id'],
     ['Date', 'date'],
+    ['Trip type','typeLabel'],
     ['Bus', 'bus'],
     ['Stops', 'stops'],
     ['Km', 'km'],
@@ -64,7 +67,7 @@ export function Overview({ data }) {
           {history.length === 0 && <p className="mu">Saved trips will appear here.</p>}
           {[...history].reverse().map((item) => (
             <div className="chart-row" key={item.id}>
-              {item.date} · {item.by}: {item.km}
+              {item.date} · {item.type==='AFTERNOON'?'Afternoon':'Morning'}: {item.km}
               <div
                 className={`bar ${item.by === 'Manual' ? 'manual' : ''}`}
                 style={{ width: `${(item.km / maximum) * 100}%` }}
@@ -74,7 +77,7 @@ export function Overview({ data }) {
         </div>
         <div className="card sc">
           <h3>Recent trips</h3>
-          {history.length ? <Table columns={columns.history.filter(([label])=>['Date','Bus','Stops','Km','Status'].includes(label))} rows={history.slice(0,5)}/> : <p className="mu">No trips saved yet.</p>}
+          {history.length ? <Table columns={columns.history.filter(([label])=>['Date','Trip type','Bus','Stops','Km','Status'].includes(label))} rows={history.slice(0,5).map(h=>({...h,typeLabel:h.type==='AFTERNOON'?'Afternoon':'Morning'}))}/> : <p className="mu">No trips saved yet.</p>}
         </div>
       </div>
     </>
@@ -85,15 +88,16 @@ function BusOptions({ buses }) {
   return buses.map(({ id }) => <option key={id}>{id}</option>);
 }
 
-function RecordForm({ editor, buses, schools, parents, onClose, onSaved, notify }) {
+function RecordForm({ editor, buses, schools, drivers, parents, onClose, onSaved, notify }) {
   const { type, row, deleting } = editor;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const student = type === 'students';
   const driver = type === 'drivers';
   const parent = type === 'parents';
+  const school = type === 'schools';
   const account = driver || parent;
-  const singular = student ? 'student' : driver ? 'driver' : parent ? 'parent' : 'bus';
+  const singular = student ? 'student' : driver ? 'driver' : parent ? 'parent' : school?'school':'bus';
   const title = `${deleting ? 'Delete' : row ? 'Edit' : 'Add'} ${singular}`;
   async function submit(event) {
     event.preventDefault();
@@ -115,8 +119,10 @@ function RecordForm({ editor, buses, schools, parents, onClose, onSaved, notify 
       } else if (account) {
         const body = { id: row?.id, name: value('name'), email: value('email'), phone: value('phone'), password: form.get('password') };
         result = driver ? await api.saveDriver({ ...body, bus: value('bus') }) : await api.saveParent(body);
+      } else if(school) {
+        result=await api.saveSchool({id:row?.id,name:value('name'),address:value('address'),lat:Number(value('lat')),lng:Number(value('lng')),startTime:value('startTime'),endTime:value('endTime')});
       } else {
-        result = await api.saveBus({ id: row?.id, plate: value('plate'), cap: Number(value('cap')), schoolId: value('schoolId') });
+        result = await api.saveBus({ id: row?.id, plate: value('plate'), cap: Number(value('cap')), schoolId: value('schoolId'), driverId:value('driverId') });
       }
       onSaved(result);
       onClose();
@@ -126,8 +132,8 @@ function RecordForm({ editor, buses, schools, parents, onClose, onSaved, notify 
   return <Modal title={title} onClose={onClose} busy={busy}>
     <form onSubmit={submit}>
       {deleting ? <p className="mu">Remove {row.name ?? row.plate} ({row.id})? Existing trip history will be retained. Records linked to planned or active trips may need to be reassigned first.</p> : <>
-        <label htmlFor="record-name">{account || student ? 'Full name' : 'Plate number'}</label>
-        <input id="record-name" name={account || student ? 'name' : 'plate'} defaultValue={row?.name ?? row?.plate ?? ''} required />
+        <label htmlFor="record-name">{school?'School name':account || student ? 'Full name' : 'Plate number'}</label>
+        <input id="record-name" name={account || student || school ? 'name' : 'plate'} defaultValue={row?.name ?? row?.plate ?? ''} required />
         {student && <>
           <label htmlFor="record-area">Pickup location</label>
           {isDemo ? <>
@@ -171,13 +177,25 @@ function RecordForm({ editor, buses, schools, parents, onClose, onSaved, notify 
             <BusOptions buses={driver && !isDemo ? buses.filter(bus => bus.driverId == null || bus.id === row?.bus) : buses} />
           </select>
         </>}
-        {!student && !account && <>
+        {school && <>
+          <label htmlFor="school-address">Address</label><input id="school-address" name="address" defaultValue={row?.address??''} required maxLength={250}/>
+          <label htmlFor="school-lat">Latitude</label><input id="school-lat" name="lat" type="number" step="any" min="29" max="33.5" defaultValue={row?.lat} required/>
+          <label htmlFor="school-lng">Longitude</label><input id="school-lng" name="lng" type="number" step="any" min="34.8" max="39.4" defaultValue={row?.lng} required/>
+          <label htmlFor="school-start">School starts</label><input id="school-start" name="startTime" type="time" defaultValue={row?.startTime??'07:30'} required/>
+          <label htmlFor="school-end">School ends</label><input id="school-end" name="endTime" type="time" defaultValue={row?.endTime??'14:00'} required/>
+        </>}
+        {!student && !account && !school && <>
           {!isDemo && <>
             <label htmlFor="bus-school">School</label>
             <select id="bus-school" name="schoolId" defaultValue={row?.schoolId ?? schools[0]?.id ?? ''} required>
               {schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}
             </select>
           </>}
+          <label htmlFor="bus-driver">Assigned driver</label>
+          <select id="bus-driver" name="driverId" defaultValue={String(row?.driverId??'')}>
+            <option value="">Unassigned</option>
+            {drivers.map(d=><option key={d.id} value={d.id} disabled={Boolean(d.bus && d.bus!==row?.id)}>{d.name}{d.bus&&d.bus!==row?.id?' · Already assigned':''}</option>)}
+          </select>
           <label htmlFor="record-capacity">Capacity</label>
           <input id="record-capacity" name="cap" type="number" min="1" max="999" step="1" defaultValue={row?.cap ?? 30} required />
         </>}
@@ -196,11 +214,11 @@ export function Records({ type, data, onSaved, notify }) {
   const [editor, setEditor] = useState(null);
   const student = type === 'students';
   const title = type[0].toUpperCase() + type.slice(1);
-  const rows = (data[type] ?? []).filter(row => [row.id, row.name, row.plate, row.area, row.email, row.phone, row.children, row.bus].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
-  const blocked = student && (!data.buses.length || (!isDemo && !(data.parents ?? []).length));
+  const rows = (data[type] ?? []).map(row=>type==='buses'?{...row,driverName:data.drivers.find(d=>String(d.id)===String(row.driverId))?.name??'Unassigned'}:row).filter(row => [row.id, row.name, row.plate, row.area, row.email, row.phone, row.children, row.bus,row.address,row.driverName,row.start].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const blocked = (type==='buses'&&!isDemo&&!(data.schools??[]).length) || student && (!data.buses.length || (!isDemo && !(data.parents ?? []).length));
   return <>
     <div className="row"><h2>{title}</h2><Button variant="pri" onClick={() => setEditor({ type })} disabled={blocked}>+ Add {type === 'buses' ? 'bus' : type.slice(0, -1)}</Button></div>
-    {blocked && <p className="mu">Add a bus and a parent account before registering a student.</p>}
+    {blocked && <p className="mu">{type==='buses'?'Add a school before registering a bus.':'Add a bus and a parent account before registering a student.'}</p>}
     <p><input aria-label={`Search ${type}`} className="record-search" placeholder={`Search ${type}`} value={query} onChange={event => setQuery(event.target.value)} /></p>
     <div className="card sc">
       {rows.length ? <Table columns={columns[type]} rows={rows} actions={row => <div className="actions">
@@ -208,7 +226,7 @@ export function Records({ type, data, onSaved, notify }) {
         <Button variant="sm dng" onClick={() => setEditor({ type, row, deleting: true })}>Delete</Button>
       </div>} /> : <p className="mu">No {type} match your search.</p>}
     </div>
-    {editor && <RecordForm editor={editor} buses={data.buses} schools={data.schools ?? []} parents={data.parents ?? []}
+    {editor && <RecordForm editor={editor} buses={data.buses} schools={data.schools ?? []} drivers={data.drivers??[]} parents={data.parents ?? []}
       onClose={() => setEditor(null)} onSaved={onSaved} notify={notify} />}
   </>;
 }
@@ -257,6 +275,8 @@ function RouteComparison({ route, onSave, saved, busy }) {
 export function Routes({ data, onSaved, notify }) {
   const [busId, setBusId] = useState(data.buses[0]?.id ?? '');
   const [date, setDate] = useState(data.today ?? '');
+  const [tripType,setTripType]=useState('MORNING');
+  const afternoon=tripType==='AFTERNOON';
   const [traffic, setTraffic] = useState(0.2);
   const [excluded, setExcluded] = useState([]);
   const [plan, setPlan] = useState(null);
@@ -300,10 +320,10 @@ export function Routes({ data, onSaved, notify }) {
     try {
       const trip = await api.readTrip(row.id);
       if (edit) {
-        if (trip.status !== 'PLANNED' || trip.type !== 'MORNING') throw new Error('Only unstarted morning routes can be edited.');
+        if (trip.status !== 'PLANNED') throw new Error('Only unstarted routes can be edited.');
         const assigned = data.students.filter(person => person.bus === trip.bus);
         if (!data.buses.some(bus => bus.id === trip.bus)) throw new Error('The assigned bus is no longer available.');
-        setBusId(trip.bus); setDate(trip.date); setEditingTrip(trip);
+        setBusId(trip.bus); setDate(trip.date); setTripType(trip.type); setEditingTrip(trip);
         setExcluded(assigned.filter(person => !trip.stops.some(stop => stop.id === person.id)).map(person => person.id));
         invalidate(); window.scrollTo({ top: 0, behavior: 'smooth' });
       } else setDetail(trip);
@@ -337,7 +357,7 @@ export function Routes({ data, onSaved, notify }) {
     setBusy(true);
     const nextSeed = seed + Number(recalculate);
     const input = { busId, traffic, seed: nextSeed, studentIds: selected.map(({ id }) => id) };
-    if (!isDemo) input.date = date;
+    if (!isDemo) {input.date = date;input.tripType=tripType;}
     if (usesOptimizer) input.forceFallback = forceFallback;
     try {
       const result = await api.plan(input);
@@ -392,7 +412,7 @@ export function Routes({ data, onSaved, notify }) {
         <div className="card plan-card">
           <h3>{editingTrip?'Edit trip':'Plan a trip'}</h3>
           <label htmlFor="school">Destination</label>
-          <input id="school" value={usesOptimizer ? "Last pickup" : bus?.school?.n ?? SCHOOL.n} disabled />
+          <input id="school" value={afternoon?'Last student home':usesOptimizer ? "Last pickup" : bus?.school?.n ?? SCHOOL.n} disabled />
           <label htmlFor="plan-bus">Bus</label>
           <select
             id="plan-bus"
@@ -408,7 +428,12 @@ export function Routes({ data, onSaved, notify }) {
             <BusOptions buses={data.buses} />
           </select>
           {!isDemo && <>
-            <label htmlFor="trip-date">Morning trip date</label>
+            <label htmlFor="trip-type">Trip type</label>
+            <select id="trip-type" value={tripType} disabled={busy||Boolean(editingTrip)} onChange={e=>{setTripType(e.target.value);invalidate();}}>
+              <option value="MORNING">Morning · Home to school</option><option value="AFTERNOON">Afternoon · School to home</option>
+            </select>
+            {bus?.school&&<p className="mu">{afternoon?'School dismissal':'School starts'}: {afternoon?bus.endTime??'14:00':bus.startTime??'07:30'}</p>}
+            <label htmlFor="trip-date">Trip date</label>
             <input id="trip-date" type="date" value={date} min={data.today} disabled={busy || Boolean(editingTrip)} onChange={(event) => {
               setDate(event.target.value);
               invalidate();
@@ -512,7 +537,7 @@ export function Routes({ data, onSaved, notify }) {
           />
           <div className="grid g2 spaced">
             <div className="card">
-              <h3>Pickup order</h3>
+              <h3>{afternoon?'Drop-off order':'Pickup order'}</h3>
               {order.map((student, i) => (
                 <button key={student.id} className="btn route-stop-button" aria-pressed={focusedId === student.id} onClick={() => setFocusedId(student.id)}>
                   <span className="num">{i+1}</span><span className="route-stop-info"><strong>{student.name}</strong><small className="mu">{student.area}</small></span>
@@ -538,7 +563,7 @@ export function Routes({ data, onSaved, notify }) {
       <div className="card sc spaced">
         <h3>Previous trips</h3>
         {data.history.length ? (
-          <Table columns={columns.history} rows={data.history} actions={!isDemo ? row => <div className="actions">
+          <Table columns={columns.history} rows={data.history.map(h=>({...h,typeLabel:h.type==='AFTERNOON'?'Afternoon':'Morning'}))} actions={!isDemo ? row => <div className="actions">
             <Button variant="sm" disabled={busy} onClick={() => openTrip(row)}>View</Button>
             {row.status === 'PLANNED' && row.date >= data.today && <Button variant="sm" disabled={busy} onClick={() => openTrip(row, true)}>Edit</Button>}
             {row.status === 'PLANNED' && <Button variant="sm dng" disabled={busy} onClick={() => { setManagementError(''); setDeleteTrip(row); }}>Delete</Button>}

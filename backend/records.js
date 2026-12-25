@@ -20,8 +20,8 @@ export async function first(db, sql, binds) {
 }
 
 export async function schools(db) {
-  return (await db.rows('SELECT SCHOOL_ID, NAME FROM SCHOOLS ORDER BY SCHOOL_ID'))
-    .map(row => ({ id: String(row.SCHOOL_ID), name: row.NAME }));
+  return (await db.rows('SELECT SCHOOL_ID, NAME, ADDRESS, LATITUDE, LONGITUDE, START_TIME, END_TIME FROM SCHOOLS WHERE IS_ACTIVE = 1 ORDER BY SCHOOL_ID'))
+    .map(row => ({ id: String(row.SCHOOL_ID), name: row.NAME, address: row.ADDRESS ?? '', lat: row.LATITUDE, lng: row.LONGITUDE, startTime: row.START_TIME ?? '07:30', endTime: row.END_TIME ?? '14:00' }));
 }
 
 export async function parents(db) {
@@ -35,13 +35,13 @@ export async function parents(db) {
 }
 
 export async function buses(db, filter = null) {
-  const rows = await db.rows(`SELECT b.*, s.NAME AS SCHOOL_NAME, s.LATITUDE, s.LONGITUDE
+  const rows = await db.rows(`SELECT b.*, s.NAME AS SCHOOL_NAME, s.LATITUDE, s.LONGITUDE, s.START_TIME, s.END_TIME
     FROM BUSES b JOIN SCHOOLS s ON s.SCHOOL_ID = b.SCHOOL_ID
     WHERE b.IS_ACTIVE = 1 AND (:id::integer IS NULL OR b.BUS_ID = :id) ORDER BY b.BUS_ID`, { id: filter });
   return rows.map(row => ({
     id: String(row.BUS_ID), plate: row.PLATE_NUMBER, cap: row.CAPACITY ?? 30,
     driverId: row.DRIVER_ID, schoolId: row.SCHOOL_ID,
-    start: row.SCHOOL_NAME, school: { n: row.SCHOOL_NAME, lat: row.LATITUDE, lng: row.LONGITUDE },
+    start: row.SCHOOL_NAME, startTime: row.START_TIME, endTime: row.END_TIME, school: { n: row.SCHOOL_NAME, lat: row.LATITUDE, lng: row.LONGITUDE },
   }));
 }
 
@@ -113,14 +113,47 @@ export async function saveStudent(db, id, body) {
   }
 }
 
+async function availableDriver(db, value, busId = null) {
+  if (value == null || value === '') return null;
+  const driver = identifier(value);
+  expect(await first(db, "SELECT USER_ID FROM USERS WHERE USER_ID = :driver AND USER_ROLE = 'driver' AND IS_ACTIVE = 1 FOR UPDATE", { driver }), 'Choose an active driver.', 409);
+  const assigned = await db.rows('SELECT BUS_ID FROM BUSES WHERE DRIVER_ID = :driver AND IS_ACTIVE = 1', { driver });
+  expect(assigned.every(row => Number(row.BUS_ID) === busId), 'This driver is assigned to another bus. Unassign that bus first.', 409);
+  return driver;
+}
+
+export async function saveSchool(db, id, body) {
+  const name = text(body.name, 'School name', 150), address = text(body.address, 'Address', 250);
+  const {lat, lng, startTime, endTime} = body;
+  expect(Number.isFinite(lat) && lat >= 29 && lat <= 33.5 && Number.isFinite(lng) && lng >= 34.8 && lng <= 39.4, 'Enter valid school coordinates in Jordan.');
+  const clock = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+  expect(clock(startTime) && clock(endTime) && startTime < endTime, 'Enter a school end time later than its start time.');
+  const values = {name,address,lat,lng,startTime,endTime};
+  if (!id) return db.insert('INSERT INTO SCHOOLS (NAME, ADDRESS, LATITUDE, LONGITUDE, START_TIME, END_TIME) VALUES (:name,:address,:lat,:lng,:startTime,:endTime)',values,'SCHOOL_ID');
+  const old = await first(db, 'SELECT * FROM SCHOOLS WHERE SCHOOL_ID=:id AND IS_ACTIVE=1 FOR UPDATE',{id});
+  expect(old,'School not found.',404);
+  if (Math.abs(Number(old.LATITUDE)-lat)>0.0000005 || Math.abs(Number(old.LONGITUDE)-lng)>0.0000005) {
+    const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Amman',year:'numeric',month:'2-digit',day:'2-digit'}).format();
+    expect(!await first(db, "SELECT TRIP_ID FROM TRIPS WHERE SCHOOL_ID=:id AND (STATUS='IN_PROGRESS' OR (STATUS='PLANNED' AND TRIP_DATE>=TO_DATE(:today, 'YYYY-MM-DD'))) FETCH FIRST 1 ROW ONLY",{id,today}), 'Cancel upcoming plans or finish active trips before changing school coordinates.',409);
+  }
+  await db.execute('UPDATE SCHOOLS SET NAME=:name, ADDRESS=:address, LATITUDE=:lat, LONGITUDE=:lng, START_TIME=:startTime, END_TIME=:endTime WHERE SCHOOL_ID=:id',{...values,id});
+}
+
+export async function removeSchool(db,id) {
+  expect(await first(db,'SELECT SCHOOL_ID FROM SCHOOLS WHERE SCHOOL_ID=:id AND IS_ACTIVE=1 FOR UPDATE',{id}),'School not found.',404);
+  expect(!await first(db,'SELECT BUS_ID FROM BUSES WHERE SCHOOL_ID=:id AND IS_ACTIVE=1 FETCH FIRST 1 ROW ONLY',{id}) && !await first(db,'SELECT STUDENT_ID FROM STUDENTS WHERE SCHOOL_ID=:id AND IS_ACTIVE=1 FETCH FIRST 1 ROW ONLY',{id}),'Reassign or remove active buses and students before deleting this school.',409);
+  await db.execute('UPDATE SCHOOLS SET IS_ACTIVE=0 WHERE SCHOOL_ID=:id',{id});
+}
+
 export async function addBus(db, body) {
   const plate = text(body.plate, 'Plate', 20);
   const school = identifier(body.schoolId);
   const cap = Number(body.cap);
   expect(Number.isInteger(cap) && cap >= 1 && cap <= 999, 'Capacity must be between 1 and 999.');
-  expect((await schools(db)).some(record => record.id === String(school)), 'School not found.', 404);
-  await db.execute('INSERT INTO BUSES (PLATE_NUMBER, SCHOOL_ID, CAPACITY) VALUES (:plate, :school, :cap)',
-    { plate, school, cap });
+  expect(await first(db, 'SELECT SCHOOL_ID FROM SCHOOLS WHERE SCHOOL_ID = :school AND IS_ACTIVE = 1 FOR UPDATE', { school }), 'School not found.', 404);
+  const driver = await availableDriver(db, body.driverId);
+  await db.execute('INSERT INTO BUSES (PLATE_NUMBER, SCHOOL_ID, CAPACITY, DRIVER_ID) VALUES (:plate, :school, :cap, :driver)',
+    { plate, school, cap, driver });
 }
 
 async function noOpenStudentTrip(db, id) {
@@ -152,13 +185,21 @@ export async function updateBus(db, id, body) {
   const school = identifier(body.schoolId);
   const cap = Number(body.cap);
   expect(Number.isInteger(cap) && cap >= 1 && cap <= 999, 'Capacity must be between 1 and 999.');
-  expect((await schools(db)).some(record => record.id === String(school)), 'School not found.', 404);
+  expect(await first(db, 'SELECT SCHOOL_ID FROM SCHOOLS WHERE SCHOOL_ID = :school AND IS_ACTIVE = 1 FOR UPDATE', { school }), 'School not found.', 404);
   if (Number(current.SCHOOL_ID) !== school || Number(current.CAPACITY) !== cap) await noOpenBusTrip(db, id);
   if (Number(current.SCHOOL_ID) !== school) {
     expect(!await first(db, 'SELECT STUDENT_ID FROM STUDENTS WHERE BUS_ID = :id AND IS_ACTIVE = 1 FETCH FIRST 1 ROW ONLY', { id }),
       'Reassign students before changing the bus school.', 409);
   }
-  await db.execute('UPDATE BUSES SET PLATE_NUMBER = :plate, SCHOOL_ID = :school, CAPACITY = :cap WHERE BUS_ID = :id', { plate, school, cap, id });
+  const driver = body.driverId === undefined ? current.DRIVER_ID : await availableDriver(db, body.driverId, id);
+  if ((driver ?? null) !== (current.DRIVER_ID ?? null)) {
+    expect(!await first(db, "SELECT TRIP_ID FROM TRIPS WHERE BUS_ID = :id AND STATUS = 'IN_PROGRESS' FETCH FIRST 1 ROW ONLY", { id }), 'Finish the active trip before changing its driver.', 409);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Amman', year:'numeric', month:'2-digit', day:'2-digit' }).format();
+    const planned = await db.rows("SELECT TRIP_ID FROM TRIPS WHERE BUS_ID = :id AND STATUS = 'PLANNED' AND TRIP_DATE >= TO_DATE(:today, 'YYYY-MM-DD') ORDER BY TRIP_ID FOR UPDATE", { id, today });
+    expect(driver != null || !planned.length, 'Assign a replacement driver or cancel upcoming trips first.', 409);
+    for (const trip of planned) await db.execute('UPDATE TRIPS SET DRIVER_ID = :driver WHERE TRIP_ID = :trip', { driver, trip: trip.TRIP_ID });
+  }
+  await db.execute('UPDATE BUSES SET PLATE_NUMBER = :plate, SCHOOL_ID = :school, CAPACITY = :cap, DRIVER_ID = :driver WHERE BUS_ID = :id', { plate, school, cap, driver, id });
 }
 
 export async function removeBus(db, id) {

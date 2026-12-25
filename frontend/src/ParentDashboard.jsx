@@ -66,6 +66,9 @@ export function ParentDashboard({data:initial,account}) {
   const available=(initial.children??[]).map(c=>c.id);
   const [data,setData]=useState(initial),[selected,setSelected]=useState(()=>readPreference(prefix+':child',available,initial.child?.id??'')),[tab,setTab]=useState(()=>readPreference(prefix+':tab',['today','history','requests'],'today'));
   useEffect(()=>{writePreference(prefix+':child',selected);writePreference(prefix+':tab',tab);},[selected,tab,prefix]);
+  const [type,setType]=useState(initial.trip?.type??'MORNING');
+  const [loadedType,setLoadedType]=useState(initial.trip?.type??'MORNING');
+  const afternoon=type==='AFTERNOON';
   const [error,setError]=useState(''),[fresh,setFresh]=useState(Date.now()),[now,setNow]=useState(Date.now()),[modal,setModal]=useState(null);
   const [history,setHistory]=useState(null),[requests,setRequests]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const [absenceDate,setAbsenceDate]=useState(initial.today),[enabled,setEnabled]=useState(false);
@@ -79,9 +82,9 @@ export function ParentDashboard({data:initial,account}) {
       if(busyRef.current){timer=setTimeout(tick,15000);return;}
       running=true;
       try{
-        const next=await api.dashboard('parent',selected||undefined);
+        const next=await api.dashboard('parent',selected||undefined,undefined,type);
         if(!alive)return;
-        setData(next);setFresh(Date.now());setNow(Date.now());setError('');
+        setData(next);setLoadedType(type);setFresh(Date.now());setNow(Date.now());setError('');
         if(tab==='history'&&next.child){const h=await api.parentHistory(next.child.id);if(alive)setHistory(h);}
         if(tab==='requests'&&next.child){const r=await api.parentRequests(next.child.id);if(alive)setRequests(r);}
       }catch(e){if(alive)setError(e.message);}
@@ -92,7 +95,7 @@ export function ParentDashboard({data:initial,account}) {
     document.addEventListener('visibilitychange',trigger);
     const clockTimer=setInterval(()=>setNow(Date.now()),5000);
     return ()=>{alive=false;clearTimeout(timer);clearInterval(clockTimer);document.removeEventListener('visibilitychange',trigger);};
-  },[selected,tab]);
+  },[selected,tab,type]);
   const {child,bus,driver,trip,details}=data;
   const notifications=details?.notifications??[];
   useEffect(()=>{
@@ -103,19 +106,19 @@ export function ParentDashboard({data:initial,account}) {
     }
   },[notifications,enabled]);
   if(!child)return <div className="card"><h2>Parent dashboard</h2><p>No student is linked to this parent account. Contact the school.</p></div>;
-  const switching=selected&&selected!==child.id;
+  const switching=(selected&&selected!==child.id)||loadedType!==type;
   const elapsed=Math.max(0,now-fresh),position=details?.location;
   const age=position?position.ageMs+elapsed:Infinity;
   const tracking=age<=45000?'live':age<=300000?'stale':'unavailable';
   const location=age<=300000?position:null;
   const absence=details?.absences?.some(a=>a.date===data.today);
-  const state=absence&&(!trip||trip.date===data.today)?'Absence reported':trip?.status==='idle'?'Trip not started':stateLabel[details?.stopStatus]??'No pickup assigned';
+  const state=absence&&(!trip||trip.date===data.today)?'Absence reported':trip?.status==='idle'?'Trip not started':(afternoon?({PENDING:'On board · heading home',DROPPED:'Arrived at home',ABSENT:'Not on board'})[details?.stopStatus]:stateLabel[details?.stopStatus])??'No trip assigned';
   const etaAt=details?.etaAt;
   const eta=etaAt&&elapsed<60000&&etaAt>now?Math.ceil((etaAt-now)/60000):null;
   const pickup=details?.pickup??child;
   const maxDate=new Date(Date.parse(data.today)+30*86400000).toISOString().slice(0,10);
   const already=details?.absences?.some(a=>a.date===absenceDate);
-  const blocked=absenceDate===trip?.date&&['PICKED_UP','DROPPED','ABSENT'].includes(details?.stopStatus);
+  const blocked=absenceDate===trip?.date&&(['PICKED_UP','DROPPED','ABSENT'].includes(details?.stopStatus)||(afternoon&&trip?.status==='active'));
   async function sendAbsence(){
     busyRef.current=true;setBusy(true);setError('');
     try{const result=await api.reportAbsence(child.id,absenceDate);setNotice(result.status==='route_updated'?'Absence reported. The route has been recalculated.':'Absence recorded. The school can see the report.');setModal(null);busyRef.current=false;forceRefresh.current?.();}
@@ -130,14 +133,15 @@ export function ParentDashboard({data:initial,account}) {
     <div className="row"><h2>My child</h2><Button onClick={()=>forceRefresh.current?.()}>Refresh</Button></div>
     {data.children?.length>1&&<label>Student<select disabled={busy||Boolean(modal)} value={selected||child.id} onChange={e=>{setSelected(e.target.value);setModal(null);setAbsenceDate(data.today);}}>{data.children.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
     {error&&<p className="error" role="alert">{error}</p>}{notice&&<p className="banner" role="status">{notice}</p>}
-    {switching?<p className="card">Loading selected student…</p>:<>
+    {tab==='today'&&<div className="parent-tabs" role="group" aria-label="Trip type"><button type="button" className={!afternoon?'active':''} aria-pressed={!afternoon} onClick={()=>setType('MORNING')} disabled={busy}>Morning pickup</button><button type="button" className={afternoon?'active':''} aria-pressed={afternoon} onClick={()=>setType('AFTERNOON')} disabled={busy}>Afternoon drop-off</button></div>}
+    {switching?<p className="card">Loading selected trip…</p>:<>
     <div className="parent-tabs" role="group" aria-label="Parent dashboard sections">{[['today','My child'],['history','Trip history'],['requests','My requests']].map(([id,label])=><button key={id} type="button" className={tab===id?'active':''} aria-pressed={tab===id} onClick={()=>setTab(id)}>{label}</button>)}</div>
     {tab==='today'&&<>
-      <div className="card parent-hero"><div><p className="mu">{trip?.date??data.today} · Morning trip</p><h3>{child.name}</h3><p>{pickup.area??child.area}</p></div><span className="tag">{state}</span></div>
+      <div className="card parent-hero"><div><p className="mu">{trip?.date??data.today} · {afternoon?'Afternoon drop-off':'Morning pickup'}</p><h3>{child.name}</h3><p>{pickup.area??child.area}</p></div><span className="tag">{state}</span></div>
       <div className="grid g3 parent-kpis">
-        <div className="card"><span className="mu">{details?.stopStatus==='PICKED_UP'?'School ETA':'Pickup ETA'}</span><div className="big">{eta==null?'—':eta+' min'}</div><small className="mu">Last route estimate</small></div>
+        <div className="card"><span className="mu">{afternoon?'Home ETA':details?.stopStatus==='PICKED_UP'?'School ETA':'Pickup ETA'}</span><div className="big">{eta==null?'—':eta+' min'}</div><small className="mu">Last route estimate</small></div>
         <div className="card"><span className="mu">Expected arrival</span><div className="big">{eta==null?'—':clock(etaAt)}</div><small className="mu">Jordan time</small></div>
-        <div className="card"><span className="mu">Stops before pickup</span><div className="big">{details?.stopsBefore??'—'}</div></div>
+        <div className="card"><span className="mu">Stops before {afternoon?'drop-off':'pickup'}</span><div className="big">{details?.stopsBefore??'—'}</div></div>
       </div>
       <section className="card"><div className="row"><h3>Bus location</h3><span className={'tag '+(tracking==='live'?'ok':'sim')}>{tracking==='live'?'Live GPS':tracking==='stale'?'Last known GPS':'No recent GPS'}</span></div>
         {Number.isFinite(pickup.lat)&&Number.isFinite(pickup.lng)&&<ParentMap key={child.id+'-'+(trip?.id??'none')} child={child} pickup={pickup} school={bus?.school} location={location} tracking={tracking} tripId={trip?.id}/>}
@@ -146,17 +150,17 @@ export function ParentDashboard({data:initial,account}) {
       </section>
       <div className="grid g2">
         <section className="card"><h3>Driver & bus</h3><p><b>{driver?.name??'Not assigned'}</b></p><p>{bus?'Bus '+bus.id+' · '+bus.plate:'No bus assigned'}</p>{driver?.phone&&<a className="btn" href={'tel:'+driver.phone}>Call {driver.phone}</a>}</section>
-        <section className="card"><h3>Report absence</h3><p className="mu">Before pickup, report a day your child will not use the morning bus.</p><label>Date<input type="date" value={absenceDate||data.today} min={data.today} max={maxDate} onChange={e=>setAbsenceDate(e.target.value)}/></label><Button variant="pri" disabled={already||blocked||!absenceDate||busy} onClick={()=>setModal('absence')}>{already?'Already reported':blocked?'Pickup already closed':'Report absence'}</Button>{details?.absences?.length>0&&<p className="mu">Reported dates: {details.absences.map(a=>a.date).join(', ')}</p>}</section>
+        <section className="card"><h3>Report absence</h3><p className="mu">Report a full-day absence before boarding. Both morning and afternoon trips are affected.</p><label>Date<input type="date" value={absenceDate||data.today} min={data.today} max={maxDate} onChange={e=>setAbsenceDate(e.target.value)}/></label><Button variant="pri" disabled={already||blocked||!absenceDate||busy} onClick={()=>setModal('absence')}>{already?'Already reported':blocked?'Trip already started or closed':'Report absence'}</Button>{details?.absences?.length>0&&<p className="mu">Reported dates: {details.absences.map(a=>a.date).join(', ')}</p>}</section>
       </div>
       <section className="card"><div className="row"><h3>Notifications</h3><Button variant="sm" onClick={enableNotices} disabled={enabled}>{enabled?'Device alerts enabled':'Enable device alerts'}</Button></div>
         <p className="mu map-legend">Alerts work while this page is open.</p>
         <div role="status">{notifications.length?[...notifications].reverse().map(n=><div key={n.id} className="parent-notification"><b>{n.message}</b><span className="mu">{when(n.time)}</span></div>):<p className="mu">No trip alerts yet.</p>}</div>
       </section>
     </>}
-    {tab==='history'&&<section className="card sc"><h3>Trip history for {child.name}</h3><p className="mu">Actual pickup and school arrival times recorded by the driver (Jordan time).</p>{history===null?<p>Loading…</p>:history.length?<Table columns={[['Date','date'],['Bus','plate'],['Status','statusText'],['Pickup','pickupText'],['School arrival','arrivalText']]} rows={history.map(h=>({...h,statusText:({DROPPED:'Arrived at school',ABSENT:'Absent / missed',REPORTED_ABSENT:'Reported absent',PICKED_UP:'Picked up'})[h.status]??h.status,pickupText:when(h.pickup),arrivalText:when(h.arrival)}))}/>:<p>No completed trips yet.</p>}</section>}
+    {tab==='history'&&<section className="card sc"><h3>Trip history for {child.name}</h3><p className="mu">Recorded boarding and destination arrival times (Jordan time).</p>{history===null?<p>Loading…</p>:history.length?<Table columns={[['Date','date'],['Trip type','typeText'],['Bus','plate'],['Status','statusText'],['Boarding','pickupText'],['Arrival','arrivalText']]} rows={history.map(h=>({...h,typeText:h.type==='AFTERNOON'?'Afternoon':h.type==='MORNING'?'Morning':'Full day',statusText:({DROPPED:h.type==='AFTERNOON'?'Arrived at home':'Arrived at school',ABSENT:'Absent / missed',REPORTED_ABSENT:'Reported absent',PICKED_UP:'Picked up'})[h.status]??h.status,pickupText:when(h.pickup),arrivalText:when(h.arrival)}))}/>:<p>No completed trips yet.</p>}</section>}
     {tab==='requests'&&<section className="card"><div className="row"><h3>Requests for {child.name}</h3><div className="actions"><Button onClick={()=>setModal('ISSUE')}>Report issue</Button><Button variant="pri" onClick={()=>setModal('LOCATION')}>Change pickup location</Button></div></div>
       {requests===null?<p>Loading…</p>:requests.length?requests.map(r=><div className="parent-request-item" key={r.id}><div className="row"><b>{requestLabel[r.kind]}</b><span className="tag">{r.status}</span></div><p>{r.message}</p>{r.address&&<p className="mu">{r.address}</p>}<p className="mu">{when(r.created)}</p>{r.note&&<p><b>School response:</b> {r.note}</p>}</div>):<p>No requests submitted.</p>}</section>}
-    {modal==='absence'&&<Modal title="Confirm absence" busy={busy} onClose={()=>setModal(null)}><p>{child.name} will not be picked up on {absenceDate}. This can immediately change the route; contact the school if your plans change.</p>{error&&<p className="error">{error}</p>}<div className="row modal-actions"><Button disabled={busy} onClick={()=>setModal(null)}>Cancel</Button><Button variant="pri" disabled={busy} onClick={sendAbsence}>{busy?'Reporting…':'Confirm absence'}</Button></div></Modal>}
+    {modal==='absence'&&<Modal title="Confirm absence" busy={busy} onClose={()=>setModal(null)}><p>{child.name} will not use either school bus trip on {absenceDate}. This can immediately change the route; contact the school if your plans change.</p>{error&&<p className="error">{error}</p>}<div className="row modal-actions"><Button disabled={busy} onClick={()=>setModal(null)}>Cancel</Button><Button variant="pri" disabled={busy} onClick={sendAbsence}>{busy?'Reporting…':'Confirm absence'}</Button></div></Modal>}
     {['ISSUE','LOCATION'].includes(modal)&&<RequestForm child={child} kind={modal} onClose={()=>setModal(null)} onSaved={setRequests}/>}
     </>}
   </div>;

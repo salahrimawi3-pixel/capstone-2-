@@ -134,9 +134,9 @@ function App() {
     }
   }
 
-  const refresh = useCallback(async (childId) => {
+  const refresh = useCallback(async (childId, tripId) => {
     if(!session)return;
-    const updated = await api.dashboard(session.role, childId);
+    const updated = await api.dashboard(session.role, childId, tripId);
     if(sessionRef.current===session)setData(previous => session.role === 'driver' ? retainNavigationSnapshot(previous, updated) : updated);
   },[session]);
   const onSaved=useCallback(updated=>{if(sessionRef.current===session)setData(updated);},[session]);
@@ -162,7 +162,7 @@ function App() {
           </aside>
           <main className="main">
             {view === 'overview' && <Overview data={data} />}
-            {['students', 'drivers', 'buses', 'parents'].includes(view) && (
+            {['students', 'drivers', 'buses', 'parents', 'schools'].includes(view) && (
               <Records key={view} type={view} {...props} />
             )}
             {view === 'routes' && <Routes {...props} />}

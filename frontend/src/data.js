@@ -61,6 +61,7 @@ export const NAVIGATION = {
     ['students', 'Students'],
     ['drivers', 'Drivers'],
     ['buses', 'Buses'],
+    ['schools', 'Schools'],
     ['parents', 'Parents'],
     ['routes', 'Trips & routes'],
     ['analytics', 'Performance analytics'],

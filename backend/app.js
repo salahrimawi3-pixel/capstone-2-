@@ -2,7 +2,7 @@ import express from 'express';
 import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
-import { addBus, updateBus, removeBus, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
+import { addBus, updateBus, removeBus, saveSchool, removeSchool, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
 import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip, regenerateRemainingRoute, validDriverLocation } from './trips.js';
 import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
 import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
@@ -102,7 +102,7 @@ export function createApp(db, config) {
   const parent = authorize('parent');
   api.get('/auth/me', (req,res)=>res.json({id:String(req.actor.id),role:req.actor.role,name:req.actor.name,expiresAt:req.session.expiresAt}));
   api.get('/dashboard', async (req, res) => {
-    const result = await db.run(tx => dashboard(tx, req.actor, req.query.childId));
+    const result = await db.run(tx => dashboard(tx, req.actor, req.query.childId, req.actor.role==='driver' && req.query.tripId ? identifier(req.query.tripId) : undefined, undefined, req.actor.role==='parent'?req.query.tripType:undefined));
     res.json({ ...result, today: ammanDay() });
   });
 
@@ -116,6 +116,9 @@ export function createApp(db, config) {
   api.post('/students', admin, adminUpdate((tx, req) => saveStudent(tx, null, req.body)));
   api.patch('/students/:id', admin, adminUpdate((tx, req) => saveStudent(tx, identifier(req.params.id), req.body)));
   api.delete('/students/:id', admin, adminUpdate((tx, req) => removeStudent(tx, identifier(req.params.id))));
+  api.post('/schools', admin, adminUpdate((tx, req) => saveSchool(tx, null, req.body)));
+  api.patch('/schools/:id', admin, adminUpdate((tx, req) => saveSchool(tx, identifier(req.params.id), req.body)));
+  api.delete('/schools/:id', admin, adminUpdate((tx, req) => removeSchool(tx, identifier(req.params.id))));
   api.post('/buses', admin, adminUpdate((tx, req) => addBus(tx, req.body)));
   api.patch('/buses/:id', admin, adminUpdate((tx, req) => updateBus(tx, identifier(req.params.id), req.body)));
   api.delete('/buses/:id', admin, adminUpdate((tx, req) => removeBus(tx, identifier(req.params.id))));
@@ -157,7 +160,7 @@ export function createApp(db, config) {
       const row = status === 'IN_PROGRESS' ? await first(tx,'SELECT LATITUDE,LONGITUDE,ACCURACY_M,FIX_MS FROM FLEET_LIVE_POSITIONS WHERE TRIP_ID=:id',{id}) : null;
       const fix = row && {lat:row.LATITUDE,lng:row.LONGITUDE,accuracy:row.ACCURACY_M,timestamp:Number(row.FIX_MS)};
       // One existing route generation per accepted report, never on reads/polling.
-      try { await regenerateRemainingRoute(tx,id,buildRoute,config.googleKey,validDriverLocation(fix)?fix:null); }
+      try { await regenerateRemainingRoute(tx,id,buildRoute,config.googleKey,validDriverLocation(fix)?fix:null,undefined,status==='PLANNED'?'ADMIN':'OFF_ROUTE',status==='PLANNED'); }
       catch(error) { console.error('Absence replan:',error.message); expect(false,'Could not recalculate the route. Absence was not saved; please retry or contact the administrator.',502); }
     }));
     res.json(result);
@@ -184,7 +187,7 @@ export function createApp(db, config) {
     const inputs = await db.run(tx => planInputs(tx, req.body));
     let route;
     try {
-      route = await buildRoute(inputs.bus.school, inputs.bus.school, inputs.stops, config.googleKey);
+      route = await buildRoute(inputs.bus.school, inputs.bus.school, inputs.stops, config.googleKey, inputs.type);
     } catch (error) {
       console.error('Routing:', error.message);
       expect(false, 'Routing service could not calculate the trip. Check the Google Routes configuration and try again.', 502);

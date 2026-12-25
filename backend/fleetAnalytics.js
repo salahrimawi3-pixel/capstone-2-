@@ -41,7 +41,7 @@ export function fleetEntry(row, now) {
     Number.isFinite(row.LATITUDE) && Number.isFinite(row.LONGITUDE) && ageMs <= STALE_MAX_AGE_MS;
   const tracking = !active ? 'idle' : !valid ? 'unavailable' : ageMs <= LIVE_MAX_AGE_MS ? 'live' : 'stale';
   return { id: String(row.BUS_ID), plate: row.PLATE_NUMBER, driver: row.DRIVER_NAME ?? '',
-    school: row.SCHOOL_NAME, tripId: active ? String(row.TRIP_ID) : null, tracking,
+    school: row.SCHOOL_NAME, type: row.TRIP_TYPE, tripId: active ? String(row.TRIP_ID) : null, tracking,
     picked: Number(row.PICKED ?? 0), pending: Number(row.PENDING ?? 0), total: Number(row.TOTAL ?? 0),
     location: valid ? { lat: row.LATITUDE, lng: row.LONGITUDE, accuracy: Number(row.ACCURACY_M), ageMs, timestamp: fix } : null };
 }
@@ -50,7 +50,7 @@ export async function adminFleet(db, actor, now = Date.now()) {
   expect(actor.role === 'admin', 'This action is unavailable to your role.', 403);
   // All active registered buses, including those without current GPS.
   const rows = await db.rows(`SELECT b.BUS_ID, b.PLATE_NUMBER, s.NAME AS SCHOOL_NAME, u.NAME AS DRIVER_NAME,
-    t.TRIP_ID, p.LATITUDE, p.LONGITUDE, p.ACCURACY_M, p.FIX_MS, p.RECEIVED_MS,
+    t.TRIP_ID, t.TRIP_TYPE, p.LATITUDE, p.LONGITUDE, p.ACCURACY_M, p.FIX_MS, p.RECEIVED_MS,
     (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID AND x.STATUS IN ('PICKED_UP','DROPPED')) AS PICKED,
     (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID AND x.STATUS = 'PENDING') AS PENDING,
     (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID) AS TOTAL
@@ -73,7 +73,7 @@ export function analyticsTrip(row) {
   const optimizedSeconds = numeric(row.OPTIMIZED_SECONDS);
   const comparable = row.PLAN_KEY != null && [manualMeters, manualSeconds, optimizedMeters, optimizedSeconds].every(v => v != null);
   return { id: String(row.TRIP_ID), bus: String(row.BUS_ID), plate: row.PLATE_NUMBER, date: row.DAY,
-    status: row.STATUS, algorithm: row.ALGORITHM ?? '', source: row.MATRIX_SOURCE ?? '',
+    status: row.STATUS, type: row.TRIP_TYPE, algorithm: row.ALGORITHM ?? '', source: row.MATRIX_SOURCE ?? '',
     stops: Number(row.STOPS ?? 0), picked: Number(row.PICKED ?? 0), comparable,
     manualMeters: comparable ? manualMeters : null, manualSeconds: comparable ? manualSeconds : null,
     optimizedMeters: comparable ? optimizedMeters : null, optimizedSeconds: comparable ? optimizedSeconds : null,
@@ -90,7 +90,7 @@ export async function adminAnalytics(db, actor, query = {}) {
   const today = ammanDay();
   const from = new Date(Date.parse(today + 'T00:00:00Z') - (days - 1) * 86400000).toISOString().slice(0, 10);
   const rows = await db.rows(`SELECT t.TRIP_ID, t.BUS_ID, b.PLATE_NUMBER, TO_CHAR(t.TRIP_DATE, 'YYYY-MM-DD') AS DAY,
-    t.STATUS, t.BASELINE_DISTANCE_M, t.BASELINE_DURATION_S, r.PLAN_KEY, r.ALGORITHM, r.MATRIX_SOURCE,
+    t.STATUS, t.TRIP_TYPE, t.BASELINE_DISTANCE_M, t.BASELINE_DURATION_S, r.PLAN_KEY, r.ALGORITHM, r.MATRIX_SOURCE,
     r.TOTAL_DISTANCE_M AS OPTIMIZED_METERS, r.TOTAL_DURATION_S AS OPTIMIZED_SECONDS,
     EXTRACT(EPOCH FROM (t.FINISHED_AT - t.STARTED_AT)) AS ACTUAL_SECONDS,
     t.TRAFFIC_CHECK_COUNT, t.TRAFFIC_REROUTE_COUNT, t.NAVIGATION_REROUTE_COUNT,
