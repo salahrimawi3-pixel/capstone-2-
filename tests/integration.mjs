@@ -21,6 +21,7 @@ for (const name of ['TRAFFIC_CHECK_COUNT', 'TRAFFIC_LAST_CHECK_MS', 'TRAFFIC_RER
     oracleDialectTest.exec(`ALTER TABLE TRIPS ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`);
   }
 }
+oracleDialectTest.exec('CREATE TABLE FLEET_LIVE_POSITIONS (TRIP_ID INTEGER PRIMARY KEY, LATITUDE REAL, LONGITUDE REAL, ACCURACY_M REAL, FIX_MS INTEGER, RECEIVED_MS INTEGER)');
 const seed = readFileSync('database/02_data.sql', 'utf8');
 for (const line of seed.split('\n')) {
   if (/^INSERT INTO (USERS|USER_PHONES|SCHOOLS|BUSES|STUDENTS|STUDENT_GUARDIANS|STUDENT_LOCATIONS) /.test(line)) oracleDialectTest.exec(line);

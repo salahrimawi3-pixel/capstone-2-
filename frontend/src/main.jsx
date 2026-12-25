@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { PerformanceAnalytics } from './PerformanceAnalytics.jsx';
 import { Overview, Records, Routes } from './Admin.jsx';
 import { api, isDemo } from './api.js';
 import { DEMO_KEY, NAVIGATION } from './data.js';
@@ -103,10 +104,11 @@ function App() {
           </nav>
           <main className="main">
             {view === 'overview' && <Overview data={data} />}
-            {['students', 'drivers', 'buses'].includes(view) && (
+            {['students', 'drivers', 'buses', 'parents'].includes(view) && (
               <Records key={view} type={view} {...props} />
             )}
             {view === 'routes' && <Routes {...props} />}
+            {view === 'analytics' && <PerformanceAnalytics {...props} />}
             {view === 'trip' && <DriverTrip {...props} />}
             {view === 'child' && (
               <ParentTrip data={data} refresh={refresh} />

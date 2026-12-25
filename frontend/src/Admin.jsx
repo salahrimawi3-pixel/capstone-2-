@@ -18,6 +18,7 @@ const columns = {
   drivers: [
     ['ID', 'id'],
     ['Name', 'name'],
+    ['Email', 'email'],
     ['Phone', 'phone'],
     ['Bus', 'bus'],
   ],
@@ -27,6 +28,7 @@ const columns = {
     ['Capacity', 'cap'],
     ['Starting location', 'start'],
   ],
+  parents: [['ID', 'id'], ['Name', 'name'], ['Email', 'email'], ['Phone', 'phone'], ['Linked students', 'children']],
   history: [
     ['ID', 'id'],
     ['Date', 'date'],
@@ -35,6 +37,7 @@ const columns = {
     ['Km', 'km'],
     ['Min', 'min'],
     ['Planning', 'by'],
+    ['Status', 'status'],
   ],
 };
 
@@ -82,8 +85,7 @@ export function Overview({ data }) {
             </p>
           )}
           <p>
-            <span className="tag">Planned</span> Live GPS tracking, push notifications, multi-bus
-            operations
+            <span className="tag">Planned</span> Parent notifications and multi-bus assignment
           </p>
           <p>
             <span className="tag">Data source</span> {isDemo ? 'Browser demo data' : 'Connected API'}
@@ -99,153 +101,109 @@ function BusOptions({ buses }) {
 }
 
 function RecordForm({ editor, buses, schools, parents, onClose, onSaved, notify }) {
-  const { type, row } = editor;
+  const { type, row, deleting } = editor;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const student = type === 'students';
   const driver = type === 'drivers';
-  const deleting = type === 'delete';
-  const singular = student || deleting ? 'student' : driver ? 'driver' : 'bus';
-  const title = deleting ? 'Delete student?' : `${row ? 'Edit' : 'Add'} ${singular}`;
-
+  const parent = type === 'parents';
+  const account = driver || parent;
+  const singular = student ? 'student' : driver ? 'driver' : parent ? 'parent' : 'bus';
+  const title = `${deleting ? 'Delete' : row ? 'Edit' : 'Add'} ${singular}`;
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
     const form = new FormData(event.currentTarget);
-    const value = (field) => String(form.get(field) ?? '').trim();
+    const value = field => String(form.get(field) ?? '').trim();
     setBusy(true);
     setError('');
     try {
-      let data;
-      if (deleting) {
-        data = await api.deleteStudent(row.id);
-      } else if (student) {
+      let result;
+      if (deleting) result = await api.deleteRecord(type, row.id);
+      else if (student) {
         const area = value('area');
         const [lat, lng] = isDemo ? (row?.area === area ? [row.lat, row.lng] : AREAS[area]) : [Number(value('lat')), Number(value('lng'))];
-        const name = value('name');
-        const parent = value('parent');
-        if (name.length < 2 || (isDemo && parent.length < 2)) throw new Error('Enter the student and parent names.');
-        data = await api.saveStudent({ id: row?.id, name, area, lat, lng, parent, parentId: value('parentId'), bus: value('bus') });
-      } else if (driver) {
-        const name = value('name');
-        const phone = value('phone');
-        if (name.length < 2 || !/^\+?[0-9 ]+$/.test(phone) || phone.replace(/\D/g, '').length < 9) {
-          throw new Error('Enter a valid name and phone number.');
-        }
-        data = await api.addDriver({ name, phone, email: value('email'), password: form.get('password'), bus: value('bus') });
+        const parentIds = form.getAll('parentIds').map(String);
+        if (!isDemo && !parentIds.length) throw new Error('Select at least one parent.');
+        result = await api.saveStudent({ id: row?.id, name: value('name'), area, lat, lng, parent: value('parent'),
+          parentIds, parentId: parentIds[0], bus: value('bus') });
+      } else if (account) {
+        const body = { id: row?.id, name: value('name'), email: value('email'), phone: value('phone'), password: form.get('password') };
+        result = driver ? await api.saveDriver({ ...body, bus: value('bus') }) : await api.saveParent(body);
       } else {
-        const plate = value('plate');
-        const cap = Number(value('cap'));
-        if (!plate || !Number.isInteger(cap) || cap < 1)
-          throw new Error('Enter a plate and a whole capacity above zero.');
-        data = await api.addBus({ plate, cap, schoolId: value('schoolId') });
+        result = await api.saveBus({ id: row?.id, plate: value('plate'), cap: Number(value('cap')), schoolId: value('schoolId') });
       }
-      onSaved(data);
+      onSaved(result);
       onClose();
-      notify(deleting ? 'Student deleted' : `${singular[0].toUpperCase()}${singular.slice(1)} saved`);
-    } catch (failure) {
-      setError(failure.message);
-      setBusy(false);
-    }
+      notify(`${singular[0].toUpperCase()}${singular.slice(1)} ${deleting ? 'removed' : 'saved'}`);
+    } catch (failure) { setError(failure.message); setBusy(false); }
   }
-
-  return (
-    <Modal title={title} onClose={onClose} busy={busy}>
-      <form onSubmit={submit}>
-        {deleting ? (
-          <p className="mu">
-            Remove {row.name} ({row.id}) from the student list?
-          </p>
-        ) : (
-          <>
-            <label htmlFor="record-name">{student ? 'Full name' : driver ? 'Name' : 'Plate'}</label>
-            <input
-              id="record-name"
-              name={student || driver ? 'name' : 'plate'}
-              defaultValue={row?.name ?? ''}
-              required
-            />
-            {student && (
-              <>
-                <label htmlFor="record-area">Pickup location</label>
-                {isDemo ? <><select id="record-area" name="area" defaultValue={row?.area}>
-                  {row?.area && !AREAS[row.area] && <option>{row.area}</option>}
-                  {Object.keys(AREAS).map((area) => (
-                    <option key={area}>{area}</option>
-                  ))}
-                </select>
-                <label htmlFor="record-parent">Parent name</label>
-                <input id="record-parent" name="parent" defaultValue={row?.parent ?? ''} required /></> : <>
-                  <input id="record-area" name="area" defaultValue={row?.area ?? ''} required />
-                  <label htmlFor="pickup-lat">Latitude</label>
-                  <input id="pickup-lat" name="lat" type="number" step="any" min="-90" max="90" defaultValue={row?.lat} required />
-                  <label htmlFor="pickup-lng">Longitude</label>
-                  <input id="pickup-lng" name="lng" type="number" step="any" min="-180" max="180" defaultValue={row?.lng} required />
-                  <label htmlFor="guardian">Link parent account</label>
-                  <select id="guardian" name="parentId" defaultValue={row?.parentId ?? ''} required>
-                    <option value="">Choose a parent</option>
-                    {parents.map(parent => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
-                  </select>
-                </>}
-              </>
-            )}
-            {driver && (
-              <>
-                <label htmlFor="record-phone">Phone</label>
-                <input id="record-phone" name="phone" type="tel" required />
-                {!isDemo && <>
-                  <label htmlFor="driver-email">Login email</label>
-                  <input id="driver-email" name="email" type="email" required />
-                  <label htmlFor="driver-password">Initial password</label>
-                  <input id="driver-password" name="password" type="password" autoComplete="new-password" minLength={8} required />
-                </>}
-              </>
-            )}
-            {student || driver ? (
-              <>
-                <label htmlFor="record-bus">Bus</label>
-                <select id="record-bus" name="bus" defaultValue={row?.bus} required>
-                  <BusOptions buses={driver && !isDemo ? buses.filter(bus => !bus.driverId) : buses} />
-                </select>
-              </>
-            ) : (
-              <>
-                {!isDemo && <>
-                  <label htmlFor="bus-school">School</label>
-                  <select id="bus-school" name="schoolId" required>
-                    {schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}
-                  </select>
-                </>}
-                <label htmlFor="record-capacity">Capacity</label>
-                <input
-                  id="record-capacity"
-                  name="cap"
-                  type="number"
-                  min="1"
-                  step="1"
-                  defaultValue="30"
-                  required
-                />
-              </>
-            )}
-          </>
-        )}
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="row modal-actions">
-          <Button onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button variant="pri" className={deleting ? 'delete' : ''} type="submit" disabled={busy}>
-            {busy ? 'Saving…' : deleting ? 'Delete' : 'Save'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
+  return <Modal title={title} onClose={onClose} busy={busy}>
+    <form onSubmit={submit}>
+      {deleting ? <p className="mu">Remove {row.name ?? row.plate} ({row.id})? Existing trip history will be retained. Records linked to planned or active trips may need to be reassigned first.</p> : <>
+        <label htmlFor="record-name">{account || student ? 'Full name' : 'Plate number'}</label>
+        <input id="record-name" name={account || student ? 'name' : 'plate'} defaultValue={row?.name ?? row?.plate ?? ''} required />
+        {student && <>
+          <label htmlFor="record-area">Pickup location</label>
+          {isDemo ? <>
+            <select id="record-area" name="area" defaultValue={row?.area}>
+              {row?.area && !AREAS[row.area] && <option>{row.area}</option>}
+              {Object.keys(AREAS).map(area => <option key={area}>{area}</option>)}
+            </select>
+            <label htmlFor="record-parent">Parent name</label>
+            <input id="record-parent" name="parent" defaultValue={row?.parent ?? ''} required />
+          </> : <>
+            <input id="record-area" name="area" defaultValue={row?.area ?? ''} required />
+            <label htmlFor="record-lat">Latitude</label>
+            <input id="record-lat" name="lat" type="number" step="any" min="29" max="33.5" defaultValue={row?.lat} required />
+            <label htmlFor="record-lng">Longitude</label>
+            <input id="record-lng" name="lng" type="number" step="any" min="34.8" max="39.4" defaultValue={row?.lng} required />
+            <fieldset className="guardian-options">
+              <legend>Linked parent accounts</legend>
+              {parents.map(person => <label key={person.id} className="check">
+                <input type="checkbox" name="parentIds" value={person.id}
+                  defaultChecked={(row?.parentIds ?? [row?.parentId]).includes(person.id)} />
+                {person.name} <span className="mu">{person.email}</span>
+              </label>)}
+            </fieldset>
+          </>}
+        </>}
+        {account && <>
+          <label htmlFor="record-phone">Phone</label>
+          <input id="record-phone" name="phone" type="tel" defaultValue={row?.phone ?? ''} required />
+          <label htmlFor="record-email">Login email</label>
+          <input id="record-email" name="email" type="email" defaultValue={row?.email ?? ''} required={!isDemo} />
+          {!isDemo && <>
+            <label htmlFor="record-password">{row ? 'New password (optional)' : 'Initial password'}</label>
+            <input id="record-password" name="password" type="password" autoComplete="new-password" minLength={8} required={!row} />
+          </>}
+          {parent && row && <p className="mu">Linked students: {row.children || 'None'}. Manage guardian links in Students.</p>}
+        </>}
+        {(student || driver) && <>
+          <label htmlFor="record-bus">Bus</label>
+          <select id="record-bus" name="bus" defaultValue={row?.bus ?? ''} required={student}>
+            <option value="">{student ? 'Choose a bus' : 'Unassigned'}</option>
+            <BusOptions buses={driver && !isDemo ? buses.filter(bus => bus.driverId == null || bus.id === row?.bus) : buses} />
+          </select>
+        </>}
+        {!student && !account && <>
+          {!isDemo && <>
+            <label htmlFor="bus-school">School</label>
+            <select id="bus-school" name="schoolId" defaultValue={row?.schoolId ?? schools[0]?.id ?? ''} required>
+              {schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}
+            </select>
+          </>}
+          <label htmlFor="record-capacity">Capacity</label>
+          <input id="record-capacity" name="cap" type="number" min="1" max="999" step="1" defaultValue={row?.cap ?? 30} required />
+        </>}
+      </>}
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="row modal-actions">
+        <Button onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button variant="pri" className={deleting ? 'delete' : ''} type="submit" disabled={busy}>{busy ? 'Working…' : deleting ? 'Delete' : 'Save'}</Button>
+      </div>
+    </form>
+  </Modal>;
 }
 
 export function Records({ type, data, onSaved, notify }) {
@@ -253,73 +211,21 @@ export function Records({ type, data, onSaved, notify }) {
   const [editor, setEditor] = useState(null);
   const student = type === 'students';
   const title = type[0].toUpperCase() + type.slice(1);
-  const rows = student
-    ? data.students.filter((row) =>
-        [row.name, row.id, row.area].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
-      )
-    : data[type];
-  return (
-    <>
-      <div className="row">
-        <h2>{title}</h2>
-        <Button
-          variant="pri"
-          onClick={() => setEditor({ type })}
-          disabled={type !== 'buses' && !data.buses.length}
-        >
-          {student ? '+ Add student' : '+ Add'}
-        </Button>
-      </div>
-      {type !== 'buses' && !data.buses.length && (
-        <p className="mu">Add a bus before assigning {type}.</p>
-      )}
-      {student && (
-        <p>
-          <input
-            aria-label="Search students"
-            placeholder="Search by name, ID or area"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </p>
-      )}
-      <div className={`card sc ${student ? '' : 'spaced'}`}>
-        {rows.length ? (
-          <Table
-            columns={columns[type]}
-            rows={rows}
-            actions={
-              student
-                ? (row) => (
-                    <div className="actions">
-                      <Button variant="sm" onClick={() => setEditor({ type, row })}>
-                        Edit
-                      </Button>
-                      <Button variant="sm dng" onClick={() => setEditor({ type: 'delete', row })}>
-                        Delete
-                      </Button>
-                    </div>
-                  )
-                : undefined
-            }
-          />
-        ) : (
-          <p className="mu">{student ? 'No students match your search.' : `No ${type} yet.`}</p>
-        )}
-      </div>
-      {editor && (
-        <RecordForm
-          editor={editor}
-          buses={data.buses}
-          schools={data.schools ?? []}
-          parents={data.parents ?? []}
-          onClose={() => setEditor(null)}
-          onSaved={onSaved}
-          notify={notify}
-        />
-      )}
-    </>
-  );
+  const rows = (data[type] ?? []).filter(row => [row.id, row.name, row.plate, row.area, row.email, row.phone, row.children, row.bus].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const blocked = student && (!data.buses.length || (!isDemo && !(data.parents ?? []).length));
+  return <>
+    <div className="row"><h2>{title}</h2><Button variant="pri" onClick={() => setEditor({ type })} disabled={blocked}>+ Add {type === 'buses' ? 'bus' : type.slice(0, -1)}</Button></div>
+    {blocked && <p className="mu">Add a bus and a parent account before registering a student.</p>}
+    <p><input aria-label={`Search ${type}`} placeholder={`Search ${type}`} value={query} onChange={event => setQuery(event.target.value)} /></p>
+    <div className="card sc">
+      {rows.length ? <Table columns={columns[type]} rows={rows} actions={row => <div className="actions">
+        <Button variant="sm" onClick={() => setEditor({ type, row })}>Edit</Button>
+        <Button variant="sm dng" onClick={() => setEditor({ type, row, deleting: true })}>Delete</Button>
+      </div>} /> : <p className="mu">No {type} match your search.</p>}
+    </div>
+    {editor && <RecordForm editor={editor} buses={data.buses} schools={data.schools ?? []} parents={data.parents ?? []}
+      onClose={() => setEditor(null)} onSaved={onSaved} notify={notify} />}
+  </>;
 }
 
 function RouteComparison({ route, onSave, saved, busy }) {
@@ -382,6 +288,10 @@ export function Routes({ data, onSaved, notify }) {
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [editingTrip, setEditingTrip] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [deleteTrip, setDeleteTrip] = useState(null);
+  const [managementError, setManagementError] = useState('');
   const students = data.students.filter((student) => student.bus === busId);
   const selected = students.filter((student) => !excluded.includes(student.id));
   const bus = data.buses.find((item) => item.id === busId);
@@ -394,6 +304,35 @@ export function Routes({ data, onSaved, notify }) {
     setFocusedId(null);
     setSaved(false);
     setError('');
+  }
+
+  async function openTrip(row, edit = false) {
+    if (busy) return;
+    setBusy(true); setManagementError('');
+    try {
+      const trip = await api.readTrip(row.id);
+      if (edit) {
+        if (trip.status !== 'PLANNED' || trip.type !== 'MORNING') throw new Error('Only unstarted morning routes can be edited.');
+        const assigned = data.students.filter(person => person.bus === trip.bus);
+        if (!data.buses.some(bus => bus.id === trip.bus)) throw new Error('The assigned bus is no longer available.');
+        setBusId(trip.bus); setDate(trip.date); setEditingTrip(trip);
+        setExcluded(assigned.filter(person => !trip.stops.some(stop => stop.id === person.id)).map(person => person.id));
+        invalidate(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else setDetail(trip);
+    } catch (failure) { setManagementError(failure.message); }
+    finally { setBusy(false); }
+  }
+
+  async function confirmDeleteTrip() {
+    if (!deleteTrip || busy) return;
+    setBusy(true); setManagementError('');
+    try {
+      onSaved(await api.deleteTrip(deleteTrip.id));
+      if (editingTrip?.id === deleteTrip.id) { setEditingTrip(null); invalidate(); }
+      setDeleteTrip(null);
+      notify('Planned trip cancelled. History preserved.');
+    } catch (failure) { setManagementError(failure.message); }
+    finally { setBusy(false); }
   }
 
   async function generate(recalculate = false) {
@@ -447,7 +386,8 @@ export function Routes({ data, onSaved, notify }) {
     try {
       onSaved(await api.savePlan(plan));
       setSaved(true);
-      notify(isDemo ? 'Trip assigned to the driver and saved to history' : 'Trip saved to history');
+      notify(editingTrip ? 'Route updated' : isDemo ? 'Trip assigned to the driver and saved to history' : 'Trip saved to history');
+      setEditingTrip(null);
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -458,6 +398,7 @@ export function Routes({ data, onSaved, notify }) {
   return (
     <>
       <h2>Trips &amp; route optimization</h2>
+      {editingTrip && <div className="banner row"><span>Editing trip #{editingTrip.id} · {editingTrip.date}. Change selected students, generate, then save.</span><Button disabled={busy} onClick={() => { setEditingTrip(null); invalidate(); }}>Cancel edit</Button></div>}
       <div className="banner">
         {usesOptimizer
           ? 'FastAPI routing uses road-network estimates when available. The trip ends at the last pickup.'
@@ -471,7 +412,7 @@ export function Routes({ data, onSaved, notify }) {
           <label htmlFor="plan-bus">Bus</label>
           <select
             id="plan-bus"
-            disabled={busy || !data.buses.length}
+            disabled={busy || Boolean(editingTrip) || !data.buses.length}
             value={busId}
             onChange={(event) => {
               setBusId(event.target.value);
@@ -484,7 +425,7 @@ export function Routes({ data, onSaved, notify }) {
           </select>
           {!isDemo && <>
             <label htmlFor="trip-date">Morning trip date</label>
-            <input id="trip-date" type="date" value={date} min={data.today} disabled={busy} onChange={(event) => {
+            <input id="trip-date" type="date" value={date} min={data.today} disabled={busy || Boolean(editingTrip)} onChange={(event) => {
               setDate(event.target.value);
               invalidate();
             }} />
@@ -613,11 +554,28 @@ export function Routes({ data, onSaved, notify }) {
       <div className="card sc spaced">
         <h3>Previous trips</h3>
         {data.history.length ? (
-          <Table columns={columns.history} rows={data.history} />
+          <Table columns={columns.history} rows={data.history} actions={!isDemo ? row => <div className="actions">
+            <Button variant="sm" disabled={busy} onClick={() => openTrip(row)}>View</Button>
+            {row.status === 'PLANNED' && row.date >= data.today && <Button variant="sm" disabled={busy} onClick={() => openTrip(row, true)}>Edit</Button>}
+            {row.status === 'PLANNED' && <Button variant="sm dng" disabled={busy} onClick={() => { setManagementError(''); setDeleteTrip(row); }}>Delete</Button>}
+          </div> : undefined} />
         ) : (
           <p className="mu">No trips saved yet.</p>
         )}
       </div>
+      {managementError && !deleteTrip && <p className="error" role="alert">{managementError}</p>}
+      {detail && <Modal title={`Trip #${detail.id}`} onClose={() => setDetail(null)}>
+        <p className="mu">Bus {detail.bus} · {detail.date} · {detail.type} · {detail.status} · Version {detail.version}</p>
+        <p>Latest calculated route: {detail.remainingKm == null ? 'Unavailable' : `${km(detail.remainingKm)} km · ${mins(detail.remainingMinutes)} min`}</p>
+        <p className="mu">{detail.source || 'Estimate unavailable'}. This is the latest plan, not actual full-trip distance.</p>
+        <div className="sc"><Table columns={[[ 'Student', 'name' ], [ 'Pickup location', 'area' ], [ 'Status', 'status' ]]} rows={detail.stops} /></div>
+        <Button onClick={() => setDetail(null)}>Close</Button>
+      </Modal>}
+      {deleteTrip && <Modal title="Delete planned route?" onClose={() => setDeleteTrip(null)} busy={busy}>
+        <p>Cancel trip #{deleteTrip.id} for bus {deleteTrip.bus} on {deleteTrip.date}? The plan will no longer be assigned to the driver.</p>
+        {managementError && <p className="error" role="alert">{managementError}</p>}
+        <div className="actions"><Button disabled={busy} onClick={() => setDeleteTrip(null)}>Keep trip</Button><Button variant="pri" disabled={busy} onClick={confirmDeleteTrip}>{busy ? 'Cancelling…' : 'Delete planned route'}</Button></div>
+      </Modal>}
     </>
   );
 }

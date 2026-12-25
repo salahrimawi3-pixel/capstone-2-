@@ -10,11 +10,13 @@ import { deviationEvidence, motionHeading, nextInstruction, gpsDistance } from '
 
 const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
 const mapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID';
-const authFailureEvent = 'smartroute:maps-auth-failure';
+export const googleMapsConfigured = Boolean(apiKey);
+export const googleMapId = mapId;
+export const authFailureEvent = 'smartroute:maps-auth-failure';
 let libraries;
 let authFailed = false;
 
-function loadLibraries() {
+export function loadLibraries() {
   libraries ??= new Promise((resolve, reject) => {
     const script = document.createElement('script');
     const previousAuthFailure = window.gm_authFailure;

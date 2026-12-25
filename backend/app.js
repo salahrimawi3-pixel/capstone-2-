@@ -2,9 +2,10 @@ import express from 'express';
 import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
-import { addBus, expect, first, identifier, saveStudent, text } from './records.js';
-import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent } from './trips.js';
+import { addBus, updateBus, removeBus, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
+import { ammanDay, dashboard, planInputs, savePlan, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip } from './trips.js';
 import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
+import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
 import { createTrafficMonitor } from './trafficMonitor.js';
 
 const sessionCall = (req, action) => new Promise((resolve, reject) =>
@@ -73,9 +74,13 @@ export function createApp(db, config) {
     await sessionCall(req, 'destroy');
     res.clearCookie('smartroute.sid', cookieOptions).status(204).end();
   });
-  api.use((req, _res, next) => {
-    expect(req.session.actor, 'Sign in first.', 401);
-    req.actor = req.session.actor;
+  api.use(async (req, _res, next) => {
+    const actor = req.session.actor;
+    expect(actor, 'Sign in first.', 401);
+    // Deactivated accounts cannot use a previously issued session.
+    const active = await db.run(tx => first(tx, 'SELECT USER_ID, USER_ROLE, NAME FROM USERS WHERE USER_ID = :id AND IS_ACTIVE = 1', { id: actor.id }));
+    expect(active && active.USER_ROLE === actor.role, 'This account is no longer active.', 401);
+    req.actor = { id: active.USER_ID, role: active.USER_ROLE, name: active.NAME };
     next();
   });
   const authorize = (role) => (req, _res, next) => {
@@ -98,29 +103,40 @@ export function createApp(db, config) {
   };
   api.post('/students', admin, adminUpdate((tx, req) => saveStudent(tx, null, req.body)));
   api.patch('/students/:id', admin, adminUpdate((tx, req) => saveStudent(tx, identifier(req.params.id), req.body)));
-  api.delete('/students/:id', admin, adminUpdate(async (tx, req) => {
-    const result = await tx.execute('UPDATE STUDENTS SET IS_ACTIVE = 0 WHERE STUDENT_ID = :id AND IS_ACTIVE = 1',
-      { id: identifier(req.params.id) });
-    expect(result.rowsAffected, 'Student not found.', 404);
-  }));
+  api.delete('/students/:id', admin, adminUpdate((tx, req) => removeStudent(tx, identifier(req.params.id))));
   api.post('/buses', admin, adminUpdate((tx, req) => addBus(tx, req.body)));
-  api.post('/drivers', admin, adminUpdate(async (tx, req) => {
-    const name = text(req.body.name, 'Driver name', 100);
-    const email = text(req.body.email, 'Email', 150).toLowerCase();
-    const phone = text(req.body.phone, 'Phone', 20);
-    const password = req.body.password;
-    const bus = identifier(req.body.bus);
-    expect(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), 'Enter a valid email address.');
-    expect(typeof password === 'string' && password.length >= 8 && Buffer.byteLength(password) <= 72,
-      'Use a password of at least 8 characters and at most 72 bytes.');
-    const assignment = await first(tx, 'SELECT DRIVER_ID FROM BUSES WHERE BUS_ID = :bus AND IS_ACTIVE = 1 FOR UPDATE', { bus });
-    expect(assignment && assignment.DRIVER_ID == null, 'Choose a bus without an assigned driver.', 409);
-    const hash = await bcrypt.hash(password, 10);
-    const id = await tx.insert(`INSERT INTO USERS (NAME, EMAIL, PASSWORD_HASH, USER_ROLE)
-      VALUES (:name, :email, :hash, 'driver')`, { name, email, hash }, 'USER_ID');
-    await tx.execute('INSERT INTO USER_PHONES (USER_ID, PHONE_NUMBER, IS_PRIMARY) VALUES (:id, :phone, 1)', { id, phone });
-    await tx.execute('UPDATE BUSES SET DRIVER_ID = :id WHERE BUS_ID = :bus', { id, bus });
-  }));
+  api.patch('/buses/:id', admin, adminUpdate((tx, req) => updateBus(tx, identifier(req.params.id), req.body)));
+  api.delete('/buses/:id', admin, adminUpdate((tx, req) => removeBus(tx, identifier(req.params.id))));
+  for (const role of ['driver', 'parent']) {
+    const path = '/' + role + 's';
+    const save = id => async (tx, req) => {
+      const password = req.body?.password;
+      const editing = id != null;
+      let hash;
+      if (!editing || (password !== undefined && password !== null && password !== '')) {
+        expect(typeof password === 'string' && password.length >= 8 && Buffer.byteLength(password) <= 72,
+          'Use a password of at least 8 characters and at most 72 bytes.');
+        hash = await bcrypt.hash(password, 10);
+      }
+      await saveAccount(tx, role, editing ? identifier(req.params.id) : null, req.body, hash);
+    };
+    api.post(path, admin, adminUpdate(save(null)));
+    api.patch(path + '/:id', admin, adminUpdate(save(true)));
+    api.delete(path + '/:id', admin, adminUpdate((tx, req) => removeAccount(tx, role, identifier(req.params.id))));
+  }
+  api.get('/admin/analytics', admin, async (req, res) => {
+    res.json(await db.run(tx => adminAnalytics(tx, req.actor, req.query)));
+  });
+  api.get('/admin/fleet', admin, async (req, res) => {
+    res.json(await db.run(tx => adminFleet(tx, req.actor)));
+  });
+  api.post('/driver/location', driver, async (req, res) => {
+    res.json(await db.run(tx => recordFleetLocation(tx, req.actor, req.body)));
+  });
+  api.get('/trips/:id', admin, async (req, res) => {
+    res.json(await db.run(tx => readAdminTrip(tx, identifier(req.params.id))));
+  });
+  api.delete('/trips/:id', admin, adminUpdate((tx, req) => cancelAdminTrip(tx, identifier(req.params.id))));
 
   api.post('/routes/optimize', admin, async (req, res) => {
     const inputs = await db.run(tx => planInputs(tx, req.body));

@@ -4,6 +4,7 @@ import { SCHOOL } from './data.js';
 import { DirectionsLink, DriverRouteMap } from './DriverRouteMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
 import { nextPickup, isFreshLocation } from './liveNavigation.js';
+import { useFleetPublisher } from './useFleetPublisher.js';
 import { useLiveDriverLocation } from './useLiveDriverLocation.js';
 import { Button, Modal, Stop, km, mins } from './ui.jsx';
 
@@ -54,6 +55,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const tripStatus = trip?.status;
   const navigating = !isDemo && Boolean(driver && bus && trip?.route) && tripStatus === 'active';
   const gps = useLiveDriverLocation(tripId, navigating);
+  useFleetPublisher(tripId, navigating, gps);
   // Reuse a recent device fix rather than wait for a second GPS lookup.
   const recentLocation = () => isFreshLocation(gps.latest.current)
     ? Promise.resolve(gps.latest.current) : currentDriverLocation();
@@ -197,7 +199,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</button>
             <p className="mu navigation-gps-status" role="status">
               {({
-                active: 'Live driver GPS is active.',
+                active: 'Live driver GPS is active. Location is shared with the administrator during this trip.',
                 waiting: 'Waiting for device GPS. Allow location access.',
                 unavailable: 'GPS unavailable. Allow location access and keep the app open.',
                 inaccurate: 'GPS accuracy is too low. Waiting for a better fix.',

@@ -940,3 +940,51 @@ dialog::backdrop {
   .navigation-fullscreen .navigation-estimate-grid strong { font-size: 20px; }
   .navigation-fullscreen .navigation-traffic-key { display: none; }
 }
+
+/* Admin analytics and fleet monitoring */
+.analytics-page { display: grid; gap: 16px; min-width: 0; }
+.analytics-section { min-width: 0; }
+.analytics-section h3 { font-size: 18px; }
+.analytics-section p { margin: 5px 0 12px; }
+.analytics-kpis { margin: 14px 0; }
+.analytics-stat { display: flex; flex-direction: column; gap: 4px; padding: 14px; }
+.analytics-stat strong { font-size: clamp(22px, 2.6vw, 30px); line-height: 1.2; font-weight: 750; letter-spacing: -.04em; }
+.analytics-stat small { font-size: 12px; }
+.analytics-positive { color: var(--ok); }
+.analytics-negative { color: var(--bad); }
+.analytics-filter-row { align-items: flex-end; flex-wrap: wrap; gap: 12px; }
+.analytics-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.analytics-filters label { margin: 0; min-width: 118px; }
+.analytics-filters select { display: block; margin: 3px 0 0; }
+.analytics-compare { min-width: 0; padding: 14px; border: 1px solid var(--bd); border-radius: 10px; }
+.analytics-compare h4 { margin: 0 0 10px; font-size: 14px; }
+.analytics-compare > div { margin-top: 10px; }
+.analytics-bar-track { height: 12px; border-radius: 5px; background: var(--mapbg); overflow: hidden; margin-top: 6px; }
+.analytics-bar { height: 100%; border-radius: 5px; min-width: 0; }
+.analytics-bar.manual { background: #94a3b8; }
+.analytics-bar.optimized { background: #2879ed; }
+.fleet-summary { display: flex; gap: 18px; flex-wrap: wrap; border: 1px solid var(--bd); border-radius: 8px; padding: 13px; margin: 10px 0; }
+.fleet-summary strong { font-size: 19px; margin-right: 3px; }
+.fleet-timestamp { font-size: 12px; }
+.fleet-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr); gap: 15px; }
+.fleet-map-toolbar { gap: 8px; padding: 0 0 6px; }
+.fleet-map-container { position: relative; border: 1px solid var(--bd); border-radius: 10px; overflow: hidden; }
+.fleet-map { min-height: 360px; height: clamp(360px, 53vh, 520px); width: 100%; background: var(--mapbg); }
+.fleet-map-message { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--mu); }
+.fleet-map-empty { position: absolute; top: 14px; left: 14px; right: 66px; background: var(--card); color: var(--tx); padding: 12px; border-radius: 8px; border: 1px solid var(--bd); box-shadow: 0 2px 12px #0002; pointer-events: none; }
+.fleet-legend { padding-top: 6px; font-size: 12px; color: var(--mu); display: flex; gap: 15px; flex-wrap: wrap; }
+.fleet-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.fleet-dot.live { background: #15803d; }.fleet-dot.stale { background: #b45309; }
+.fleet-marker { display: block; padding: 7px 10px; border: 2px solid white; border-radius: 10px; color: #fff; white-space: nowrap; font: 700 13px system-ui; box-shadow: 0 2px 6px #0005; }
+.fleet-marker-live { background: #15803d; }.fleet-marker-stale { background: #b45309; }.fleet-marker-selected { outline: 3px solid #60a5fa; }
+.fleet-list { max-height: 570px; overflow: auto; display: grid; gap: 8px; align-content: start; }
+.fleet-list-item { display: grid; gap: 4px; width: 100%; min-width: 0; text-align: left; border: 1px solid var(--bd); color: var(--tx); background: var(--card); border-radius: 10px; padding: 12px; }
+.fleet-list-item .row { flex-wrap: wrap; gap: 4px; }
+.fleet-list-selected { border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }
+.fleet-state { font-size: 11px; font-weight: 650; padding: 3px 6px; border-radius: 5px; background: var(--mapbg); }
+.fleet-state.live { color: #15803d; background: #dcfce7; }.fleet-state.stale { color: #92400e; background: #fef3c7; }
+.fleet-progress { background: var(--mapbg); border-radius: 4px; height: 6px; overflow: hidden; }
+.fleet-progress > span { display: block; background: #2879ed; height: 100%; }
+.guardian-options { margin: 12px 0; border: 1px solid var(--bd); border-radius: 8px; max-height: 185px; overflow: auto; padding: 8px 10px; }
+.guardian-options legend { font-weight: 600; }
+@media(max-width: 860px) { .fleet-layout { grid-template-columns: 1fr; } .fleet-list { max-height: 290px; } }

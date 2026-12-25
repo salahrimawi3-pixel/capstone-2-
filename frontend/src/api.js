@@ -120,9 +120,35 @@ const demo = {
       data.students = data.students.filter((student) => student.id !== id);
     });
   },
+  async saveDriver({ id, password, ...driver }) {
+    return changeDemo('admin', data => {
+      if (id) data.drivers = data.drivers.map(item => item.id === id ? { ...item, ...driver } : item);
+      else data.drivers.push({ ...driver, id: nextId(data.drivers, 'D-', 1, 2) });
+    });
+  },
+  async saveBus({ id, ...bus }) {
+    return changeDemo('admin', data => {
+      if (id) data.buses = data.buses.map(item => item.id === id ? { ...item, ...bus } : item);
+      else data.buses.push({ ...bus, start: DEPOT.n, id: nextId(data.buses, 'BUS-', 1, 2) });
+    });
+  },
+  async saveParent({ id, password, ...parent }) {
+    return changeDemo('admin', data => {
+      data.parents ??= [];
+      if (id) data.parents = data.parents.map(item => item.id === id ? { ...item, ...parent } : item);
+      else data.parents.push({ ...parent, id: nextId(data.parents, 'P-', 1, 2) });
+    });
+  },
+  async deleteRecord(type, id) {
+    return changeDemo('admin', data => {
+      if (type === 'buses' && data.students.some(student => student.bus === id)) throw new Error('Reassign students before deleting the bus.');
+      data[type] = (data[type] ?? []).filter(item => item.id !== id);
+    });
+  },
   async addDriver(driver) {
     return changeDemo('admin', (data) => {
-      data.drivers.push({ ...driver, id: nextId(data.drivers, 'D-', 1, 2) });
+      const { password, ...safeDriver } = driver;
+      data.drivers.push({ ...safeDriver, id: nextId(data.drivers, 'D-', 1, 2) });
     });
   },
   async addBus(bus) {
@@ -200,6 +226,18 @@ const server = {
       body,
     }),
   deleteStudent: (id) => request(`/students/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  saveDriver: ({ id, ...body }) => request(id ? `/drivers/${encodeURIComponent(id)}` : '/drivers', { method: id ? 'PATCH' : 'POST', body }),
+  saveBus: ({ id, ...body }) => request(id ? `/buses/${encodeURIComponent(id)}` : '/buses', { method: id ? 'PATCH' : 'POST', body }),
+  saveParent: ({ id, ...body }) => request(id ? `/parents/${encodeURIComponent(id)}` : '/parents', { method: id ? 'PATCH' : 'POST', body }),
+  deleteRecord: (type, id) => {
+    if (!['students','drivers','buses','parents'].includes(type)) throw new Error('Invalid record type.');
+    return request(`/${type}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  readTrip: id => request(`/trips/${encodeURIComponent(id)}`),
+  deleteTrip: id => request(`/trips/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  analytics: (days, bus) => request(`/admin/analytics?days=${encodeURIComponent(days)}&bus=${encodeURIComponent(bus || '')}`),
+  fleet: () => request('/admin/fleet'),
+  publishLocation: (tripId, location) => request('/driver/location', { method: 'POST', body: { tripId, location } }),
   addDriver: (body) => request('/drivers', { method: 'POST', body }),
   addBus: (body) => request('/buses', { method: 'POST', body }),
   plan: (body) => request('/routes/optimize', { method: 'POST', body }),
