@@ -46,3 +46,18 @@ export function watchDriverLocation(geolocation, onFix, onStatus) {
     if (watchId != null) geolocation.clearWatch(watchId);
   };
 }
+
+// An in-app refresh can reuse the temporary first-leg data only if the server
+// confirms the same trip, route version, polyline and next destination.
+export function retainNavigationSnapshot(previous, updated) {
+  const oldTrip = previous?.trip, newTrip = updated?.trip;
+  const oldRoute = oldTrip?.route, newRoute = newTrip?.route;
+  if (!oldRoute?.nextLeg || !newRoute || newRoute.nextLeg ||
+      newTrip.status !== 'active' || oldTrip.id !== newTrip.id ||
+      oldRoute.version == null || oldRoute.version !== newRoute.version ||
+      !oldRoute.encodedPolyline || oldRoute.encodedPolyline !== newRoute.encodedPolyline) return updated;
+  const targetId = nextPickup(newRoute, newTrip.pickedUpIds ?? [])?.id ?? null;
+  if (!nextRoadLeg(oldRoute, targetId)) return updated;
+  return { ...updated, trip: { ...newTrip, route: { ...newRoute,
+    nextLeg: oldRoute.nextLeg, trafficSnapshot: oldRoute.trafficSnapshot } } };
+}

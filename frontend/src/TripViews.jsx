@@ -143,7 +143,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   }
 
   return (
-    <div className="centered driver">
+    <div className={`centered driver ${navigating ? 'driver-navigating' : ''}`}>
       <div className="row">
         <h2>Driver · {driver.name}</h2>
         {!isDemo && <Button disabled={busy} onClick={reload}>Refresh trip</Button>}
@@ -151,20 +151,34 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
       <p className="mu">
         {bus.id} · {endsAtSchool ? school.n : "Last pickup destination"}{trip.date && ` · ${trip.date}`}
       </p>
-      <div className="banner">
+      {!navigating && <div className="banner">
         {route.matrixSource || (isDemo ? 'Demo pickup locations and trip times are simulated.' : 'Route times are estimates.')}
-      </div>
+      </div>}
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
-      <div className="card">
+      <div className={navigating ? 'card navigation-card' : 'card'}>
+        {navigating && <div className="navigation-destination">
+          <div className="navigation-destination-icon" aria-hidden="true">{next ? count + 1 : 'S'}</div>
+          <div className="navigation-destination-text">
+            <span className="mu">{next ? `Next pickup · ${count + 1} of ${route.order.length}` : 'Final stop · School'}</span>
+            <h3>{next?.name ?? school.n}</h3>
+            {next?.area && <p className="mu">{next.area}</p>}
+          </div>
+          <span className="navigation-pickup-count">{count}/{route.order.length} picked up</span>
+        </div>}
         <DriverRouteMap route={route} navigation={navigating} nextTarget={navigating ? nextTarget : undefined}
           liveLocation={gps.location} liveStatus={gps.status} />
         {navigating && (
           <>
-            <p className="mu" role="status">
+            <div className="navigation-action-row">
+              {next ? <Button variant="pri" className="full" disabled={busy} onClick={() => update('pickup', next.id)}>Confirm pickup · {next.name}</Button>
+                : <Button variant="pri" className="full" disabled={busy} onClick={() => update('finish')}>Finish trip at school</Button>}
+            </div>
+            <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</button>
+            <p className="mu navigation-gps-status" role="status">
               {({
                 active: 'Live driver GPS is active.',
                 waiting: 'Waiting for device GPS. Allow location access.',
@@ -175,16 +189,15 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
               })[gps.status]}
               {gps.location && ` Last fix: ${new Date(gps.location.timestamp).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ±${Math.round(gps.location.accuracy)} m.`}
             </p>
-            <p className="mu map-legend">The bus marker updates as you move. The road segment and trip totals are from the last route calculation; pickups, manual regeneration and traffic-triggered reroutes refresh them.</p>
           </>
         )}
         <div className="grid driver-stats">
           <div>
-            <span className="mu">{status === 'active' ? 'Remaining distance' : 'Distance'}</span>
+            <span className="mu">{status === 'active' ? 'Trip distance (last plan)' : 'Distance'}</span>
             <div className="big">{km(route.optimized.km)} km</div>
           </div>
           <div>
-            <span className="mu">{status === 'active' ? 'Remaining duration (estimate)' : 'Duration'}</span>
+            <span className="mu">{status === 'active' ? 'Trip duration (last plan)' : 'Duration'}</span>
             <div className="big">{mins(route.optimized.minutes)} min</div>
           </div>
           <div>
@@ -222,33 +235,31 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             </Button>
           </p>
         )}
-        {status === 'active' && (next || endsAtSchool) && (
+        {status === 'active' && !navigating && (next || endsAtSchool) && (
           <div className="next-stop row">
             <div>
               <span className="mu">
-                {next ? `Next pickup · Stop ${navigating ? count + 1 : nextIndex + 1}` : 'Next stop · School drop-off'}
+                {next ? `Next pickup · Stop ${nextIndex + 1}` : 'Next stop · School drop-off'}
               </span>
               <div>
                 <b>{next?.name ?? school.n}</b>
               </div>
               {next?.area && <span className="mu">{next.area}</span>}
             </div>
-            {navigating && next ? (
-              <Button variant="pri" disabled={busy} onClick={() => update('pickup', next.id)}>Pick up {next.name}</Button>
-            ) : !navigating ? <DirectionsLink destination={next ?? route.path.at(-1)} /> : null}
+            <DirectionsLink destination={next ?? route.path.at(-1)} />
           </div>
         )}
-        {status === 'active' && !isDemo && (
+        {status === 'active' && !isDemo && !navigating && (
           <p>
             <Button className="full" disabled={busy} onClick={() => update('reroute')}>
               Regenerate route for remaining students
             </Button>
           </p>
         )}
-        {status === 'active' && (
+        {status === 'active' && (!navigating || next) && (
           <p>
             <Button
-              variant="pri"
+              variant={navigating ? '' : 'pri'}
               className="full"
               disabled={busy}
               onClick={() => {
@@ -270,8 +281,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
       </div>
       {navigating ? (
         <div className="card spaced">
-          <h3>Pickup progress ({count}/{route.order.length})</h3>
-          <p className="mu">{next ? 'The next student will appear after you confirm this pickup.' : 'All students picked up. Continue to the school.'}</p>
+          <p className="mu map-legend">Optional external navigation</p>
           {nextTarget && <DirectionsLink destination={nextTarget} />}
         </div>
       ) : <div className="card spaced">

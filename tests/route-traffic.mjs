@@ -43,8 +43,10 @@ globalThis.fetch = async (url, options) => {
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.travelAdvisory.speedReadingIntervals'));
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.polyline.encodedPolyline'));
   assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.travelAdvisory.speedReadingIntervals'));
+  assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.duration'));
+  assert.ok(options.headers['X-Goog-FieldMask'].includes('routes.legs.distanceMeters'));
   return Response.json({ routes: [{ polyline: { encodedPolyline: 'mock-polyline' },
-    legs: [{ polyline: { encodedPolyline: 'first-leg' },
+    legs: [{ polyline: { encodedPolyline: 'first-leg' }, duration: '240.5s', distanceMeters: 1700,
       ...(withTraffic ? { travelAdvisory: { speedReadingIntervals: intervals } } : {}) }],
     ...(withTraffic ? { travelAdvisory: { speedReadingIntervals: intervals } } : {}) }] });
 };
@@ -57,6 +59,9 @@ try {
   assert.deepEqual(route.trafficSnapshot.intervals, intervals);
   assert.equal(route.nextLeg.targetId, '1');
   assert.equal(route.nextLeg.encodedPolyline, 'first-leg');
+  assert.equal(route.nextLeg.durationSeconds, 240.5);
+  assert.equal(route.nextLeg.distanceMeters, 1700);
+  assert.equal(route.nextLeg.calculatedAt, route.trafficSnapshot.calculatedAt);
   assert.deepEqual(route.nextLeg.trafficSnapshot, route.trafficSnapshot);
   assert.ok(Number.isFinite(Date.parse(route.trafficSnapshot.calculatedAt)));
   withTraffic = false;
@@ -66,6 +71,7 @@ try {
   assert.equal(noTraffic.encodedPolyline, 'mock-polyline');
   assert.equal(noTraffic.trafficSnapshot, undefined);
   assert.equal(noTraffic.nextLeg.encodedPolyline, 'first-leg');
+  assert.equal(noTraffic.nextLeg.durationSeconds, 240.5);
   assert.equal(noTraffic.nextLeg.trafficSnapshot, undefined);
   requests = [];
   const schoolOnly = await buildRoute(stop, school, [], 'mock-key');

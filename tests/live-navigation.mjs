@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isFreshLocation, nextPickup, nextRoadLeg, watchDriverLocation } from '../frontend/src/liveNavigation.js';
+import { isFreshLocation, nextPickup, nextRoadLeg, watchDriverLocation, retainNavigationSnapshot } from '../frontend/src/liveNavigation.js';
 
 const a = { id:'1', lat:31.95, lng:35.91 };
 const b = { id:'2', lat:31.96, lng:35.92 };
@@ -12,6 +12,13 @@ assert.equal(nextRoadLeg(route,'2'),route.nextLeg);
 assert.equal(nextRoadLeg(route,'1'),null);
 assert.equal(nextRoadLeg(route,null),null);
 assert.equal(nextRoadLeg({...route,nextLeg:{targetId:null,encodedPolyline:'school'}},null).encodedPolyline,'school');
+
+const previous = {trip:{id:'trip',status:'active',pickedUpIds:[],route:{...route,version:5,encodedPolyline:'full',trafficSnapshot:{intervals:[]}}}};
+const updated = {trip:{...previous.trip,route:{...previous.trip.route,nextLeg:undefined,trafficSnapshot:undefined}}};
+assert.equal(retainNavigationSnapshot(previous,updated).trip.route.nextLeg,route.nextLeg);
+assert.equal(retainNavigationSnapshot(previous,{trip:{...updated.trip,route:{...updated.trip.route,version:6}}}).trip.route.nextLeg,undefined);
+assert.equal(retainNavigationSnapshot(previous,{trip:{...updated.trip,route:{...updated.trip.route,remainingOrder:[a]}}}).trip.route.nextLeg,undefined);
+assert.equal(retainNavigationSnapshot(previous,{trip:{...updated.trip,status:'done'}}).trip.route.nextLeg,undefined);
 
 let success, failure, cleared;
 let statuses = [], fixes = [];

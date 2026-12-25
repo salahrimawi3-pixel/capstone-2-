@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { SCHOOL } from './data.js';
 import { PickupMap } from './PickupMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
 import { routeTrafficSegments, trafficColors } from './trafficPolyline.js';
-import { nextRoadLeg } from './liveNavigation.js';
+import { isFreshLocation, nextRoadLeg } from './liveNavigation.js';
+import { buildNavigationShape, decodeRoadPolyline, matchNavigationProgress, remainingLegEstimate, remainingRoadPaths } from './navigationProgress.js';
 
 const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
 const mapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID';
@@ -56,10 +57,54 @@ function point({ lat, lng }) {
   return { lat, lng };
 }
 
+function NavigationEstimate({ leg, shape, progress, liveStatus, liveLocation }) {
+  const matched = liveStatus === 'active' && progress?.state === 'matched';
+  const offRoute = progress?.state === 'off-route';
+  const estimate = remainingLegEstimate(leg, shape, progress?.meters ?? 0);
+  const seconds = offRoute ? null : estimate.durationSeconds;
+  const meters = offRoute ? null : estimate.distanceMeters;
+  const baseTime = matched ? liveLocation?.timestamp : progress?.fix?.timestamp ?? Date.parse(leg?.calculatedAt);
+  const arrival = Number.isFinite(baseTime) && seconds != null
+    ? new Date(baseTime + seconds * 1000).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit' })
+    : '—';
+  const minutes = seconds == null ? '—' : seconds > 0 && seconds < 60 ? '<1' : Math.ceil(seconds / 60);
+  const distanceText = meters == null ? '—' : meters < 1000 ? String(Math.round(meters / 10) * 10) : (meters / 1000).toFixed(1);
+  const guidance = !shape ? 'Road segment unavailable. Regenerate the route while safely parked.'
+    : offRoute ? 'You may be off the planned road. Regenerate when safely parked; progress is paused.'
+    : liveStatus === 'active' && progress?.state === 'inaccurate' ? 'GPS accuracy is too low for road matching. Last estimate shown.'
+    : matched ? 'Estimated from the last traffic-aware route and your GPS progress.'
+    : 'Last calculated estimate. Waiting for accurate GPS.';
+  return (
+    <div className="navigation-estimate">
+      <div className="navigation-estimate-grid">
+        <div className="navigation-eta">
+          <span className="mu">To next stop</span>
+          <strong>{minutes}<small>{seconds != null ? ' min' : ''}</small></strong>
+        </div>
+        <div>
+          <span className="mu">Remaining</span>
+          <strong>{distanceText}<small>{meters != null ? (meters < 1000 ? ' m' : ' km') : ''}</small></strong>
+        </div>
+        <div>
+          <span className="mu">ETA</span>
+          <strong className="navigation-arrival">{arrival}</strong>
+        </div>
+      </div>
+      <p className={offRoute ? 'navigation-warning' : 'mu map-legend'} role="status">{guidance}</p>
+    </div>
+  );
+}
+
 function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, liveLocation, liveStatus }) {
   const host = useRef(null);
   const mapRef = useRef(null);
   const liveMarkerRef = useRef(null);
+  const navigationLines = useRef([]);
+  const followRef = useRef(true);
+  const hasCenteredRef = useRef(false);
+  const lastCameraFix = useRef(null);
+  const [following, setFollowing] = useState(true);
+  const [progressEntry, setProgressEntry] = useState(null);
   const latestLocation = useRef(liveLocation);
   useEffect(() => { latestLocation.current = liveLocation; }, [liveLocation]);
   const [status, setStatus] = useState(authFailed ? 'failed' : 'loading');
@@ -68,6 +113,34 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
   const leg = navigation ? nextRoadLeg(route, nextTarget?.id) : null;
   const encodedPolyline = navigation ? leg?.encodedPolyline : route.encodedPolyline;
   const trafficSnapshot = navigation ? leg?.trafficSnapshot : route.trafficSnapshot;
+  const navigationKey = navigation ? JSON.stringify([route.id, route.version, nextTarget?.id ?? null, encodedPolyline]) : null;
+  const shape = useMemo(() => navigation && encodedPolyline
+    ? buildNavigationShape(decodeRoadPolyline(encodedPolyline), trafficSnapshot?.intervals) : null,
+    [navigation, encodedPolyline, trafficSnapshot]);
+  const progress = progressEntry?.key === navigationKey ? progressEntry?.progress : null;
+  const progressRef = useRef({ key: navigationKey, meters: 0 });
+  useEffect(() => {
+    progressRef.current = { key: navigationKey, meters: progress?.meters ?? 0 };
+    for (const [index, stretch] of remainingRoadPaths(shape, progress?.meters ?? 0).entries()) {
+      navigationLines.current[index]?.setPath(stretch.path);
+    }
+  }, [navigationKey, shape, progress?.meters]);
+
+  useEffect(() => {
+    if (!navigation || !shape || liveStatus !== 'active' || !isFreshLocation(liveLocation)) return;
+    setProgressEntry(previous => ({
+      key: navigationKey,
+      progress: matchNavigationProgress(shape, liveLocation,
+        previous?.key === navigationKey ? previous.progress : null, leg?.calculatedAt),
+    }));
+  }, [navigation, navigationKey, shape, liveLocation, liveStatus, leg?.calculatedAt]);
+
+  useEffect(() => {
+    followRef.current = true;
+    hasCenteredRef.current = false;
+    lastCameraFix.current = null;
+    setFollowing(true);
+  }, [navigation, navigationKey]);
   const order = route.remainingOrder ?? route.order;
   const startLabel = route.startLabel || 'Route start';
   const startMarker = route.startSource === 'gps' ? 'C' : route.startSource === 'pickup' ? 'P' : 'S';
@@ -76,6 +149,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
     if (authFailed || !host.current) return;
     let active = true;
     let markers = [];
+    let dragListener;
     const lines = [];
     const showFallback = () => {
       if (active) setStatus('failed');
@@ -87,7 +161,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
         await loadLibraries();
       if (!active || authFailed) return;
 
-      const geometry = encodedPolyline ? encoding.decodePath(encodedPolyline) : navigation ? [] : path.map(point);
+      const geometry = navigation ? shape?.points ?? [] : encodedPolyline ? encoding.decodePath(encodedPolyline) : path.map(point);
       if (!navigation && geometry.length < 2) throw new Error('Missing route geometry.');
       const map = (mapRef.current ??= new Map(host.current, {
         center: point(SCHOOL),
@@ -95,6 +169,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
         mapId,
         streetViewControl: false,
         mapTypeControl: false,
+        zoomControl: true,
       }));
       const bounds = new LatLngBounds();
       geometry.forEach((position) => bounds.extend(position));
@@ -125,24 +200,38 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
         marker.append(pin);
         return marker;
       });
-      const segments = encodedPolyline ? routeTrafficSegments(geometry, trafficSnapshot?.intervals) : [];
-      const stretches = segments.length ? segments : geometry.length >= 2 ? [{ path: geometry, color: trafficColors.NORMAL }] : [];
+      const segments = !navigation && encodedPolyline ? routeTrafficSegments(geometry, trafficSnapshot?.intervals) : [];
+      const stretches = navigation
+        ? remainingRoadPaths(shape, progressRef.current.key === navigationKey ? progressRef.current.meters : 0)
+        : segments.length ? segments : geometry.length >= 2 ? [{ path: geometry, color: trafficColors.NORMAL }] : [];
       for (const stretch of stretches) {
         lines.push(new Polyline({
           map,
           path: stretch.path,
           strokeColor: stretch.color,
           strokeOpacity: encodedPolyline ? 0.95 : 0.45,
-          strokeWeight: encodedPolyline ? 6 : 3,
+          strokeWeight: navigation ? 7 : encodedPolyline ? 6 : 3,
         }));
       }
-      setHasTraffic(segments.length > 0);
+      setHasTraffic(navigation ? Boolean(shape?.hasTraffic) : segments.length > 0);
       if (navigation) {
-        if (latestLocation.current) bounds.extend(point(latestLocation.current));
-        if (geometry.length >= 2 || (nextTarget && latestLocation.current)) map.fitBounds(bounds, 42);
-        else if (nextTarget || latestLocation.current) {
-          map.setCenter(point(nextTarget ?? latestLocation.current));
-          map.setZoom(15);
+        navigationLines.current = lines;
+        dragListener = map.addListener('dragstart', () => {
+          followRef.current = false;
+          setFollowing(false);
+        });
+        if (latestLocation.current && followRef.current) {
+          map.setCenter(point(latestLocation.current));
+          map.setZoom(16);
+          hasCenteredRef.current = true;
+          lastCameraFix.current = latestLocation.current;
+        } else {
+          if (latestLocation.current) bounds.extend(point(latestLocation.current));
+          if (geometry.length >= 2 || (nextTarget && latestLocation.current)) map.fitBounds(bounds, 42);
+          else if (nextTarget || latestLocation.current) {
+            map.setCenter(point(nextTarget ?? latestLocation.current));
+            map.setZoom(15);
+          }
         }
       } else if (focusedId) {
         const focused = order.find(stop => stop.id === focusedId);
@@ -162,8 +251,10 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
         marker.map = null;
       });
       lines.forEach(line => line.setMap(null));
+      dragListener?.remove();
+      if (navigationLines.current === lines) navigationLines.current = [];
     };
-  }, [path, order, encodedPolyline, trafficSnapshot, focusedId, startLabel, startMarker, navigation, nextTarget]);
+  }, [path, order, encodedPolyline, trafficSnapshot, focusedId, startLabel, startMarker, navigation, nextTarget, shape, navigationKey]);
 
   // Keep one marker and one map instance. GPS updates do not redraw the route,
   // initialize a new map, or send a Google Routes request.
@@ -177,7 +268,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
   useEffect(() => {
     if (!navigation || status !== 'ready') return;
     let active = true;
-    loadLibraries().then(([, { AdvancedMarkerElement, PinElement }, { LatLngBounds }]) => {
+    loadLibraries().then(([, { AdvancedMarkerElement }]) => {
       const map = mapRef.current;
       if (!active || authFailed || !map) return;
       if (!liveLocation) {
@@ -185,8 +276,9 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
         return;
       }
       if (!liveMarkerRef.current) {
-        const marker = new AdvancedMarkerElement({ zIndex: 1000 });
-        const pin = new PinElement({ glyphText: 'B', glyphColor: '#fff', background: '#0e7490', borderColor: '#0e7490' });
+        const marker = new AdvancedMarkerElement({ zIndex: 1000, anchorLeft: '-50%', anchorTop: '-50%' });
+        const pin = document.createElement('span');
+        pin.className = 'navigation-gps-marker';
         marker.append(pin);
         liveMarkerRef.current = marker;
       }
@@ -194,48 +286,98 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       marker.position = point(liveLocation);
       marker.title = liveStatus === 'active' ? 'Driver GPS location' : 'Last known driver GPS location';
       marker.map = map;
-      const bounds = map.getBounds();
-      if (!bounds || !bounds.contains(point(liveLocation)) || (nextTarget && !bounds.contains(point(nextTarget)))) {
-        if (nextTarget && (nextTarget.lat !== liveLocation.lat || nextTarget.lng !== liveLocation.lng)) {
-          map.fitBounds(new LatLngBounds().extend(point(liveLocation)).extend(point(nextTarget)), 42);
-        } else {
+      const badge = marker.firstElementChild;
+      badge?.classList.toggle('gps-stale', liveStatus !== 'active');
+      if (followRef.current && liveStatus === 'active') {
+        if (!hasCenteredRef.current) {
           map.setCenter(point(liveLocation));
-          map.setZoom(15);
+          map.setZoom(16);
+          hasCenteredRef.current = true;
+          lastCameraFix.current = liveLocation;
+        } else if (!lastCameraFix.current ||
+          Math.hypot(liveLocation.lat - lastCameraFix.current.lat, liveLocation.lng - lastCameraFix.current.lng) > 0.00006) {
+          map.panTo(point(liveLocation));
+          lastCameraFix.current = liveLocation;
         }
       }
     }).catch(() => {});
     return () => { active = false; };
-  }, [navigation, status, liveLocation, liveStatus, nextTarget]);
+  }, [navigation, status, liveLocation, liveStatus, nextTarget, navigationKey]);
+
+  function recenter() {
+    if (!mapRef.current || !liveLocation) return;
+    followRef.current = true;
+    setFollowing(true);
+    hasCenteredRef.current = true;
+    lastCameraFix.current = liveLocation;
+    mapRef.current.setZoom(16);
+    mapRef.current.panTo(point(liveLocation));
+  }
+
+  function showRemainingRoute() {
+    if (!mapRef.current || !nextTarget) return;
+    followRef.current = false;
+    setFollowing(false);
+    const bounds = new window.google.maps.LatLngBounds();
+    const visible = remainingRoadPaths(shape, progress?.meters ?? 0).flatMap(stretch => stretch.path);
+    visible.forEach(position => bounds.extend(position));
+    bounds.extend(point(nextTarget));
+    if (liveLocation) bounds.extend(point(liveLocation));
+    if (visible.length > 1 || liveLocation && (liveLocation.lat !== nextTarget.lat || liveLocation.lng !== nextTarget.lng)) {
+      mapRef.current.fitBounds(bounds, 42);
+    } else {
+      mapRef.current.setCenter(point(nextTarget));
+      mapRef.current.setZoom(16);
+    }
+  }
 
   if (status === 'failed')
     return (
       <>
         {!navigation && <RouteMap route={{ ...route, order }} />}
+        {navigation && <NavigationEstimate leg={leg} shape={shape} progress={progress} liveStatus={liveStatus} liveLocation={liveLocation} />}
         <p className="mu map-legend">{navigation ? 'Google Maps is unavailable. Use the next-stop details below.' : 'Google Maps is unavailable. Showing the schematic route.'}</p>
       </>
     );
 
   return (
     <>
-      <div
-        className="driver-google-map"
-        ref={host}
-        role="region"
-        aria-label="Google Maps route in Amman"
-      />
-      <p className="mu map-legend" role="status">
-        {status === 'loading'
-          ? 'Loading Google Maps…'
-          : navigation
-            ? `B: ${liveStatus === 'active' ? 'Driver GPS' : 'Last known GPS (if available)'} · ${nextTarget?.id == null ? 'S: School' : '1: Next pickup'}`
-          : encodedPolyline
-            ? `Road route · ${startMarker}: ${startLabel} · S: School`
-            : `Pickup locations connected in order · ${startMarker}: ${startLabel} · S: School`}
-      </p>
-      {navigation && status === 'ready' && !encodedPolyline && (
-        <p className="mu map-legend">Road segment unavailable. Regenerate the route while safely parked to restore it. GPS tracking still works.</p>
+      <div className={navigation ? 'navigation-map-shell' : undefined}>
+        <div
+          className={navigation ? 'driver-google-map navigation-map' : 'driver-google-map'}
+          ref={host}
+          role="region"
+          aria-label={navigation ? 'Driver location and remaining road to the next stop' : 'Google Maps route in Amman'}
+        />
+        {navigation && status === 'ready' && (
+          <div className="navigation-map-controls">
+            <button type="button" className="navigation-map-button" title="Show remaining route" aria-label="Show remaining route"
+              disabled={!nextTarget} onClick={showRemainingRoute}>
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7V3h4m10 0h4v4m0 10v4h-4M7 21H3v-4M7 16l3-5 4 2 3-5" /></svg>
+            </button>
+            <button type="button" className={`navigation-map-button ${following ? 'following' : ''}`} title="Center on my GPS"
+              aria-label="Center on my GPS" aria-pressed={following} disabled={!liveLocation} onClick={recenter}>
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
+            </button>
+          </div>
+        )}
+      </div>
+      {navigation ? (
+        <NavigationEstimate leg={leg} shape={shape} progress={progress} liveStatus={liveStatus} liveLocation={liveLocation} />
+      ) : <p className="mu map-legend" role="status">
+        {status === 'loading' ? 'Loading Google Maps…' : encodedPolyline
+          ? `Road route · ${startMarker}: ${startLabel} · S: School`
+          : `Pickup locations connected in order · ${startMarker}: ${startLabel} · S: School`}
+      </p>}
+      {status === 'ready' && encodedPolyline && (!navigation || shape) && (
+        <TrafficLegend navigation={navigation} hasTraffic={hasTraffic} trafficSnapshot={trafficSnapshot} />
       )}
-      {status === 'ready' && encodedPolyline && (
+    </>
+  );
+}
+
+function TrafficLegend({ navigation, hasTraffic, trafficSnapshot }) {
+  const content = (
         <div className="mu map-legend">
           {hasTraffic ? <>
             <div className="row" style={{ justifyContent: 'flex-start', gap: '6px 14px' }}>
@@ -249,14 +391,14 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
                 </span>
               ))}
             </div>
-            <p>Google traffic at route calculation{trafficSnapshot?.calculatedAt &&
+            {!navigation && <p>Google traffic at route calculation{trafficSnapshot?.calculatedAt &&
               ` · ${new Date(trafficSnapshot.calculatedAt).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit' })}`}.
-              {' '}Generate or regenerate the route to refresh traffic colors.</p>
-          </> : <p>Traffic colors unavailable for this view. The blue line shows the route only; generate or regenerate to get fresh traffic data.</p>}
+              {' '}Generate or regenerate the route to refresh traffic colors.</p>}
+            {navigation && <p>Traffic colors from the last route calculation.</p>}
+          </> : <p>Traffic colors unavailable for this view. The blue line shows the route only.</p>}
         </div>
-      )}
-    </>
   );
+  return navigation ? <details className="navigation-traffic-key"><summary>Traffic colors</summary>{content}</details> : content;
 }
 
 export function DriverRouteMap({ route, focusedId, onSelect, navigation = false, nextTarget, liveLocation, liveStatus }) {

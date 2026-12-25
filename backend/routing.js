@@ -88,7 +88,7 @@ export async function buildRoute(depot, school, stops, key) {
       travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
       extraComputations: ['TRAFFIC_ON_POLYLINE'],
       polylineQuality: 'HIGH_QUALITY',
-    }, 'routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals,routes.legs.polyline.encodedPolyline,routes.legs.travelAdvisory.speedReadingIntervals', key);
+    }, 'routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals,routes.legs.polyline.encodedPolyline,routes.legs.travelAdvisory.speedReadingIntervals,routes.legs.duration,routes.legs.distanceMeters', key);
     const selected = data.routes?.[0];
     route.encodedPolyline = selected?.polyline?.encodedPolyline;
     const calculatedAt = new Date().toISOString();
@@ -103,9 +103,14 @@ export async function buildRoute(depot, school, stops, key) {
     const legPolyline = firstLeg?.polyline?.encodedPolyline;
     if (legPolyline) {
       const legIntervals = firstLeg.travelAdvisory?.speedReadingIntervals;
+      const durationSeconds = typeof firstLeg.duration === 'string' && /^\d+(\.\d+)?s$/.test(firstLeg.duration)
+        ? Number(firstLeg.duration.slice(0, -1)) : null;
       route.nextLeg = {
         targetId: route.order[0]?.id == null ? null : String(route.order[0].id),
         encodedPolyline: legPolyline,
+        durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : null,
+        distanceMeters: Number.isFinite(firstLeg.distanceMeters) && firstLeg.distanceMeters >= 0 ? firstLeg.distanceMeters : null,
+        calculatedAt,
         trafficSnapshot: Array.isArray(legIntervals) && legIntervals.length
           ? { intervals: legIntervals, calculatedAt } : undefined,
       };

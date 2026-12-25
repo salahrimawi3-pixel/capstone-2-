@@ -5,6 +5,7 @@ import { api, isDemo } from './api.js';
 import { DEMO_KEY, NAVIGATION } from './data.js';
 import { Landing, Login } from './PublicPages.jsx';
 import { DriverTrip, ParentTrip } from './TripViews.jsx';
+import { retainNavigationSnapshot } from './liveNavigation.js';
 import './styles.css';
 
 function App() {
@@ -69,7 +70,10 @@ function App() {
     }
   }
 
-  const refresh = async (childId) => setData(await api.dashboard(session.role, childId));
+  const refresh = async (childId) => {
+    const updated = await api.dashboard(session.role, childId);
+    setData(previous => session.role === 'driver' ? retainNavigationSnapshot(previous, updated) : updated);
+  };
   const props = { data, onSaved: setData, notify, refresh };
   return (
     <>
