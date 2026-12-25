@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SCHOOL } from './data.js';
 import { PickupMap } from './PickupMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
 import { routeTrafficSegments, trafficColors } from './trafficPolyline.js';
-import { isFreshLocation, nextRoadLeg } from './liveNavigation.js';
-import { buildNavigationShape, decodeRoadPolyline, matchNavigationProgress, remainingLegEstimate, remainingRoadPaths } from './navigationProgress.js';
+import { remainingLegEstimate, remainingRoadPaths } from './navigationProgress.js';
 
 const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
 const mapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID';
@@ -95,7 +94,7 @@ function NavigationEstimate({ leg, shape, progress, liveStatus, liveLocation }) 
   );
 }
 
-function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, liveLocation, liveStatus }) {
+function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, liveLocation, liveStatus, navigationData, visible = true }) {
   const host = useRef(null);
   const mapRef = useRef(null);
   const liveMarkerRef = useRef(null);
@@ -104,20 +103,16 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
   const hasCenteredRef = useRef(false);
   const lastCameraFix = useRef(null);
   const [following, setFollowing] = useState(true);
-  const [progressEntry, setProgressEntry] = useState(null);
+  const visibleRef = useRef(visible);
+  useEffect(() => { visibleRef.current = visible; }, [visible]);
   const latestLocation = useRef(liveLocation);
   useEffect(() => { latestLocation.current = liveLocation; }, [liveLocation]);
   const [status, setStatus] = useState(authFailed ? 'failed' : 'loading');
   const [hasTraffic, setHasTraffic] = useState(false);
   const { path } = route;
-  const leg = navigation ? nextRoadLeg(route, nextTarget?.id) : null;
+  const { leg, key: navigationKey, shape, progress } = navigation && navigationData ? navigationData : {};
   const encodedPolyline = navigation ? leg?.encodedPolyline : route.encodedPolyline;
   const trafficSnapshot = navigation ? leg?.trafficSnapshot : route.trafficSnapshot;
-  const navigationKey = navigation ? JSON.stringify([route.id, route.version, nextTarget?.id ?? null, encodedPolyline]) : null;
-  const shape = useMemo(() => navigation && encodedPolyline
-    ? buildNavigationShape(decodeRoadPolyline(encodedPolyline), trafficSnapshot?.intervals) : null,
-    [navigation, encodedPolyline, trafficSnapshot]);
-  const progress = progressEntry?.key === navigationKey ? progressEntry?.progress : null;
   const progressRef = useRef({ key: navigationKey, meters: 0 });
   useEffect(() => {
     progressRef.current = { key: navigationKey, meters: progress?.meters ?? 0 };
@@ -125,15 +120,6 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       navigationLines.current[index]?.setPath(stretch.path);
     }
   }, [navigationKey, shape, progress?.meters]);
-
-  useEffect(() => {
-    if (!navigation || !shape || liveStatus !== 'active' || !isFreshLocation(liveLocation)) return;
-    setProgressEntry(previous => ({
-      key: navigationKey,
-      progress: matchNavigationProgress(shape, liveLocation,
-        previous?.key === navigationKey ? previous.progress : null, leg?.calculatedAt),
-    }));
-  }, [navigation, navigationKey, shape, liveLocation, liveStatus, leg?.calculatedAt]);
 
   useEffect(() => {
     followRef.current = true;
@@ -220,7 +206,9 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
           followRef.current = false;
           setFollowing(false);
         });
-        if (latestLocation.current && followRef.current) {
+        if (!visibleRef.current) {
+          // Keep this map mounted while the driver reads the overview.
+        } else if (latestLocation.current && followRef.current) {
           map.setCenter(point(latestLocation.current));
           map.setZoom(16);
           hasCenteredRef.current = true;
@@ -288,7 +276,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       marker.map = map;
       const badge = marker.firstElementChild;
       badge?.classList.toggle('gps-stale', liveStatus !== 'active');
-      if (followRef.current && liveStatus === 'active') {
+      if (visibleRef.current && followRef.current && liveStatus === 'active') {
         if (!hasCenteredRef.current) {
           map.setCenter(point(liveLocation));
           map.setZoom(16);
@@ -303,6 +291,31 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
     }).catch(() => {});
     return () => { active = false; };
   }, [navigation, status, liveLocation, liveStatus, nextTarget, navigationKey]);
+
+  // Restore the camera after its hidden container becomes visible again.
+  // Do not create another Maps instance or rerun route calculations.
+  useEffect(() => {
+    if (!navigation || !visible || status !== 'ready') return;
+    const frame = requestAnimationFrame(() => {
+      const map = mapRef.current;
+      if (!map) return;
+      if (latestLocation.current && followRef.current) {
+        map.setCenter(point(latestLocation.current));
+        if (!hasCenteredRef.current) map.setZoom(16);
+        hasCenteredRef.current = true;
+        lastCameraFix.current = latestLocation.current;
+      } else if (nextTarget) {
+        const bounds = new window.google.maps.LatLngBounds();
+        const points = remainingRoadPaths(shape, progressRef.current.meters).flatMap(stretch => stretch.path);
+        points.forEach(position => bounds.extend(position));
+        bounds.extend(point(nextTarget));
+        if (latestLocation.current) bounds.extend(point(latestLocation.current));
+        if (points.length > 1 || latestLocation.current) map.fitBounds(bounds, 42);
+        else { map.setCenter(point(nextTarget)); map.setZoom(15); }
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [navigation, visible, status, navigationKey, nextTarget, shape]);
 
   function recenter() {
     if (!mapRef.current || !liveLocation) return;
@@ -401,9 +414,9 @@ function TrafficLegend({ navigation, hasTraffic, trafficSnapshot }) {
   return navigation ? <details className="navigation-traffic-key"><summary>Traffic colors</summary>{content}</details> : content;
 }
 
-export function DriverRouteMap({ route, focusedId, onSelect, navigation = false, nextTarget, liveLocation, liveStatus }) {
+export function DriverRouteMap({ route, focusedId, onSelect, navigation = false, nextTarget, liveLocation, liveStatus, navigationData, visible = true }) {
   if (apiKey && route.endsAtSchool !== false) return <GoogleRouteMap route={route} focusedId={focusedId} navigation={navigation}
-    nextTarget={nextTarget} liveLocation={liveLocation} liveStatus={liveStatus} />;
+    nextTarget={nextTarget} liveLocation={liveLocation} liveStatus={liveStatus} navigationData={navigationData} visible={visible} />;
   if (navigation) return <p className="mu map-legend">Embedded Google Maps is unavailable. Use the next-stop details below.</p>;
   const visibleRoute = route.remainingOrder ? { ...route, order: route.remainingOrder } : route;
   if (route.path?.length > 1) return <PickupMap route={visibleRoute} focusedId={focusedId} onSelect={onSelect} />;

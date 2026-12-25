@@ -863,3 +863,169 @@ dialog::backdrop {
   opacity: .5;
   cursor: default;
 }
+
+/* Driver home: trip-level information, separate from the navigation map. */
+.driver-trip-overview {
+  max-width: 980px;
+  margin: 0 auto;
+}
+.driver-overview-header {
+  margin-bottom: 16px;
+  align-items: flex-start;
+}
+.driver-overview-header h2 {
+  font-size: 27px;
+}
+.driver-overview-header p,
+.driver-overview-pickups p {
+  margin: 4px 0;
+}
+.driver-overview-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 12px;
+}
+.driver-overview-metric {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 17px;
+}
+.driver-overview-metric > .mu {
+  font-size: 12px;
+}
+.driver-overview-metric strong {
+  display: block;
+  font-size: clamp(23px, 3vw, 33px);
+  line-height: 1.2;
+  font-weight: 750;
+  letter-spacing: -.04em;
+  white-space: nowrap;
+}
+.driver-overview-arrival {
+  border-color: #93c9ba;
+}
+.driver-overview-arrival strong {
+  color: #16834d;
+}
+.driver-overview-estimate-note {
+  font-size: 12px;
+  margin: 8px 2px 20px;
+}
+.driver-overview-pickups {
+  margin-bottom: 14px;
+}
+.driver-pickup-progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 14px 0 8px;
+  accent-color: var(--blue);
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bd);
+}
+.driver-pickup-progress::-webkit-progress-bar { background: var(--bd); }
+.driver-pickup-progress::-webkit-progress-value { background: var(--blue); border-radius: 10px; }
+.driver-pickup-progress::-moz-progress-bar { background: var(--blue); border-radius: 10px; }
+.driver-pickup-list-heading {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--mu);
+  padding: 9px 10px 5px;
+}
+.driver-pickup-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--bd);
+}
+.driver-pickup-row.current-pickup {
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--bd);
+}
+.driver-pickup-person {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.driver-pickup-person > .mu {
+  font-size: 12px;
+}
+.driver-pickup-eta {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.driver-next-label {
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 650;
+}
+.school-pickup-row {
+  border-bottom: 0;
+  margin-top: 6px;
+}
+.school-pickup-row .num {
+  background: #0f766e;
+}
+.driver-overview-monitor p {
+  margin: 5px 0;
+}
+.driver-overview-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+/* Keep one navigation page mounted once opened, but make it inaccessible and
+   invisible from the overview. No second Google map is initialized. */
+.driver-dedicated-navigation {
+  max-width: 760px;
+  margin: auto;
+}
+.driver-dedicated-navigation[hidden] {
+  display: none !important;
+}
+.driver-navigation-header {
+  margin-bottom: 10px;
+}
+.driver-page-error {
+  max-width: 980px;
+  margin: 0 auto 12px;
+}
+.driver-dedicated-navigation .navigation-external {
+  margin-top: 9px;
+}
+.driver-dedicated-navigation .navigation-external .directions-link {
+  background: transparent;
+  color: var(--mu);
+  border-color: var(--bd);
+  display: inline-block;
+  font-size: 12px;
+  padding: 5px 10px;
+}
+.side button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+@media (max-width: 650px) {
+  .driver-overview-header h2 { font-size: 23px; }
+  .driver-overview-metrics { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .driver-overview-metric { padding: 12px; }
+  .driver-overview-arrival { grid-column: 1 / -1; }
+  .driver-overview-metric strong { font-size: 25px; }
+  .driver-overview-pickups { padding: 12px; }
+  .driver-pickup-row { padding: 11px 5px; gap: 8px; }
+  .driver-pickup-eta { font-size: 12px; }
+  .driver-overview-actions > .btn { flex: 1 1 140px; }
+}

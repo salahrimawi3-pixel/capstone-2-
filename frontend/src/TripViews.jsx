@@ -3,9 +3,11 @@ import { api, isDemo } from './api.js';
 import { SCHOOL } from './data.js';
 import { DirectionsLink, DriverRouteMap } from './DriverRouteMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
-import { nextPickup, isFreshLocation } from './liveNavigation.js';
+import { isFreshLocation } from './liveNavigation.js';
+import { buildTripOverview } from './tripOverview.js';
+import { useTripNavigation } from './useTripNavigation.js';
 import { useLiveDriverLocation } from './useLiveDriverLocation.js';
-import { Button, Modal, Stop, km, mins } from './ui.jsx';
+import { Button, Modal, mins } from './ui.jsx';
 
 const statuses = { idle: 'Not started', active: 'In progress', done: 'Finished' };
 const checkIntervalMs = 120_000; // Matches the backend rate limit.
@@ -40,23 +42,75 @@ function currentDriverLocation() {
   });
 }
 
-export function DriverTrip({ data, onSaved, notify, refresh }) {
+function tripDuration(seconds) {
+  if (!Number.isFinite(seconds)) return '—';
+  const minutes = Math.ceil(seconds / 60);
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes} min`;
+}
+
+function tripClock(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  return new Date(ms).toLocaleTimeString('en-JO', {
+    timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function TrafficMonitoring({ enabled, busy, setEnabled, check }) {
+  return <div className="card driver-overview-monitor">
+    <label className="check">
+      <input type="checkbox" checked={enabled} disabled={busy} onChange={event => setEnabled(event.target.checked)} />
+      Automatic traffic monitoring
+    </label>
+    <p className="mu map-legend">Checks the current pickup order every two minutes while the trip page is open. Significant delays can trigger reoptimization. Extra Google API usage applies.</p>
+    <p className="mu" role="status">{check ? monitorMessages[check.status] || 'Traffic check complete.' : enabled ? 'Waiting for the next traffic check.' : 'Automatic monitoring is off.'}</p>
+    {check?.checkedAt && <p className="mu map-legend">
+      Last check: {tripClock(Date.parse(check.checkedAt))}
+      {' · '}Current-order drive time before any reroute: {mins(check.durationSeconds / 60)} min
+      {' · '}Estimated traffic delay: {mins(check.trafficDelaySeconds / 60)} min
+      {' · '}Checks: {check.checks}/{check.maxChecks}
+    </p>}
+  </div>;
+}
+
+export function DriverTrip({ data, onSaved, notify, refresh, screen = 'trip', onNavigate }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [monitorEnabled, setMonitorEnabled] = useState(true);
   const [trafficCheck, setTrafficCheck] = useState(null);
+  const [trafficEstimate, setTrafficEstimate] = useState(null);
+  const [openedRun, setOpenedRun] = useState(null);
+  const [, updateClock] = useState(0);
   const working = useRef(false);
   const { driver, bus, trip } = data;
-
   const tripId = trip?.id;
   const routeVersion = trip?.route?.version;
   const tripStatus = trip?.status;
-  const navigating = !isDemo && Boolean(driver && bus && trip?.route) && tripStatus === 'active';
-  const gps = useLiveDriverLocation(tripId, navigating);
-  // Reuse a recent device fix rather than wait for a second GPS lookup.
+  const active = Boolean(driver && bus && trip?.route && tripStatus === 'active');
+  const onNavigationPage = active && screen === 'navigation';
+  const runKey = active ? JSON.stringify([tripId ?? 'demo', trip.timing?.startedAtMs ?? null]) : null;
+  const gps = useLiveDriverLocation(tripId, active && !isDemo);
+  const navigation = useTripNavigation(trip, gps);
+  const navigationRef = useRef(null);
+  useEffect(() => {
+    navigationRef.current = navigation;
+  }, [navigation.key, navigation.shape, navigation.progress, navigation.observedFixTimestamp]);
+  useEffect(() => {
+    if (onNavigationPage) setOpenedRun(runKey);
+    else if (!active) setOpenedRun(null);
+    if (!active && screen === 'navigation') onNavigate?.('trip');
+  }, [active, onNavigationPage, runKey, screen, onNavigate]);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => updateClock(value => value + 1), 15000);
+    return () => clearInterval(timer);
+  }, [active, runKey]);
+
   const recentLocation = () => isFreshLocation(gps.latest.current)
     ? Promise.resolve(gps.latest.current) : currentDriverLocation();
+
+  // This effect belongs to the trip, not either page. Opening or closing
+  // navigation will not create a new timer or a duplicate Google request.
   useEffect(() => {
     if (isDemo || !driver || !bus || !tripId || tripStatus !== 'active' || !monitorEnabled) return;
     let cancelled = false;
@@ -65,15 +119,21 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
       try {
         if (cancelled || document.hidden || working.current) return;
         const location = await recentLocation();
-        // Manual actions take priority while the automatic GPS reading is pending.
         if (cancelled || document.hidden || working.current) return;
         if (!location) { setTrafficCheck({ status: 'gps_unavailable' }); return; }
+        const state = navigationRef.current;
+        const progressAnchor = state?.observedFixTimestamp === location.timestamp && state?.progress?.state === 'matched'
+          ? { key: state.key, meters: state.progress.meters } : null;
         working.current = true;
         setBusy(true);
         try {
           const result = await api.checkTraffic(tripId, routeVersion, location);
           if (cancelled) return;
-          setTrafficCheck(result.monitor);
+          const info = { ...result.monitor, tripId, routeVersion, progressAnchor };
+          setTrafficCheck(info);
+          if (['checked', 'delay_detected', 'reroute_failed'].includes(info.status) && Number.isFinite(info.durationSeconds)) {
+            setTrafficEstimate(info);
+          }
           if (result.dashboard) onSaved(result.dashboard);
           if (['limit', 'not_configured', 'inactive'].includes(result.monitor.status)) setMonitorEnabled(false);
         } catch {
@@ -86,7 +146,6 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         if (!cancelled) timer = setTimeout(tick, checkIntervalMs);
       }
     }
-    // No immediate duplicate request after starting, picking up, or rerouting.
     timer = setTimeout(tick, checkIntervalMs);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [tripId, tripStatus, routeVersion, monitorEnabled, onSaved, Boolean(driver), Boolean(bus)]);
@@ -105,12 +164,13 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     <Button disabled={busy} onClick={reload}>Refresh trip</Button>
     {error && <p className="error" role="alert">{error}</p>}
   </div>;
-  const { route, status, pickedUpIds } = trip;
+
+  const { route, status } = trip;
   const endsAtSchool = route.endsAtSchool !== false;
   const school = route.school ?? SCHOOL;
-  const count = route.order.filter(({ id }) => pickedUpIds.includes(id)).length;
-  const next = nextPickup(route, pickedUpIds);
-  const nextIndex = route.order.findIndex(({ id }) => id === next?.id);
+  const summary = buildTripOverview(trip, { navigation, gps, trafficCheck: trafficEstimate });
+  const { pending, picked: count, total } = summary;
+  const next = pending[0];
   const nextTarget = next ?? (endsAtSchool ? school : undefined);
 
   async function update(action, studentId) {
@@ -121,19 +181,20 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     try {
       const needsLocation = !isDemo && ['start', 'pickup', 'reroute'].includes(action);
       const location = needsLocation ? await recentLocation() : undefined;
-      onSaved(await api.updateTrip(action, studentId, trip.id, location));
+      const updated = await api.updateTrip(action, studentId, trip.id, location);
+      onSaved(updated);
       setTrafficCheck(null);
+      setTrafficEstimate(null);
       if (action === 'start' || action === 'reset') setMonitorEnabled(true);
+      if (action === 'finish' || action === 'reset') {
+        setOpenedRun(null);
+        onNavigate?.('trip');
+      }
       setConfirmFinish(false);
-      notify(
-        {
-          start: 'Trip started',
-          pickup: 'Marked as picked up',
-          finish: 'Trip finished',
-          reset: 'Trip reset. All students are waiting again.',
-          reroute: 'Route regenerated for the remaining students.',
-        }[action],
-      );
+      notify({
+        start: 'Trip started', pickup: 'Marked as picked up', finish: 'Trip finished',
+        reset: 'Trip reset. All students are waiting again.', reroute: 'Route regenerated for the remaining students.',
+      }[action]);
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -142,208 +203,141 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     }
   }
 
+  function requestFinish() {
+    if (pending.length > 0) setConfirmFinish(true);
+    else update('finish');
+  }
+  const showNavigation = active && (onNavigationPage || openedRun === runKey);
+  const sourceLabel = summary.outdated ? 'The previous ETA has passed. Regenerate the route when safely parked.'
+    : summary.source === 'planned' ? 'Drive time for the planned route. Arrival time becomes available once the trip starts.'
+    : summary.source === 'completed' ? 'Recorded trip completion time.'
+    : summary.source === 'traffic+gps' ? 'Whole-trip estimate from the latest traffic check and GPS progress.'
+    : summary.source === 'traffic' ? 'Whole-trip estimate from the latest traffic check.'
+    : summary.source === 'gps' ? 'Whole-trip estimate from the current route and GPS progress.'
+    : 'Last calculated route estimate; regenerate if the driver is off route.';
   return (
-    <div className={`centered driver ${navigating ? 'driver-navigating' : ''}`}>
-      <div className="row">
-        <h2>Driver · {driver.name}</h2>
-        {!isDemo && <Button disabled={busy} onClick={reload}>Refresh trip</Button>}
-      </div>
-      <p className="mu">
-        {bus.id} · {endsAtSchool ? school.n : "Last pickup destination"}{trip.date && ` · ${trip.date}`}
-      </p>
-      {!navigating && <div className="banner">
-        {route.matrixSource || (isDemo ? 'Demo pickup locations and trip times are simulated.' : 'Route times are estimates.')}
-      </div>}
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className={navigating ? 'card navigation-card' : 'card'}>
-        {navigating && <div className="navigation-destination">
-          <div className="navigation-destination-icon" aria-hidden="true">{next ? count + 1 : 'S'}</div>
-          <div className="navigation-destination-text">
-            <span className="mu">{next ? `Next pickup · ${count + 1} of ${route.order.length}` : 'Final stop · School'}</span>
-            <h3>{next?.name ?? school.n}</h3>
-            {next?.area && <p className="mu">{next.area}</p>}
-          </div>
-          <span className="navigation-pickup-count">{count}/{route.order.length} picked up</span>
-        </div>}
-        <DriverRouteMap route={route} navigation={navigating} nextTarget={navigating ? nextTarget : undefined}
-          liveLocation={gps.location} liveStatus={gps.status} />
-        {navigating && (
-          <>
-            <div className="navigation-action-row">
-              {next ? <Button variant="pri" className="full" disabled={busy} onClick={() => update('pickup', next.id)}>Confirm pickup · {next.name}</Button>
-                : <Button variant="pri" className="full" disabled={busy} onClick={() => update('finish')}>Finish trip at school</Button>}
-            </div>
-            <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</button>
-            <p className="mu navigation-gps-status" role="status">
-              {({
-                active: 'Live driver GPS is active.',
-                waiting: 'Waiting for device GPS. Allow location access.',
-                unavailable: 'GPS unavailable. Allow location access and keep the app open.',
-                inaccurate: 'GPS accuracy is too low. Waiting for a better fix.',
-                stale: 'GPS updates interrupted. Showing the last known location.',
-                paused: 'GPS tracking paused while this page is hidden.',
-              })[gps.status]}
-              {gps.location && ` Last fix: ${new Date(gps.location.timestamp).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ±${Math.round(gps.location.accuracy)} m.`}
-            </p>
-          </>
-        )}
-        <div className="grid driver-stats">
+    <div>
+      {error && <p className="error driver-page-error" role="alert">{error}</p>}
+      {!onNavigationPage && <section className="driver-trip-overview" aria-label="Driver trip overview">
+        <header className="row driver-overview-header">
           <div>
-            <span className="mu">{status === 'active' ? 'Trip distance (last plan)' : 'Distance'}</span>
-            <div className="big">{km(route.optimized.km)} km</div>
+            <h2>My trip</h2>
+            <p className="mu">{driver.name} · {bus.id} · {school.n}{trip.date && ` · ${trip.date}`}</p>
           </div>
-          <div>
-            <span className="mu">{status === 'active' ? 'Trip duration (last plan)' : 'Duration'}</span>
-            <div className="big">{mins(route.optimized.minutes)} min</div>
+          <div className="row">
+            <span className={`tag ${status === 'active' || status === 'done' ? 'ok' : ''}`}>{statuses[status]}</span>
+            {!isDemo && <Button disabled={busy} onClick={reload}>Refresh trip</Button>}
           </div>
-          <div>
-            <span className="mu">Status</span>
-            <div className="big status">{statuses[status]}</div>
+        </header>
+
+        <div className="driver-overview-metrics">
+          <div className="card driver-overview-metric">
+            <span className="mu">{status === 'done' ? 'Actual trip duration' : 'Expected total duration'}</span>
+            <strong>{tripDuration(summary.totalExpectedSeconds)}</strong>
+            <span className="mu">{status === 'active' ? `${tripDuration(summary.elapsedSeconds)} elapsed` : status === 'idle' ? 'Entire planned trip' : 'Start to finish'}</span>
+          </div>
+          <div className="card driver-overview-metric">
+            <span className="mu">Remaining travel time</span>
+            <strong>{tripDuration(summary.remainingSeconds)}</strong>
+            <span className="mu">{pending.length} pickup{pending.length !== 1 ? 's' : ''} left{endsAtSchool && status !== 'done' ? ' + school' : ''}</span>
+          </div>
+          <div className="card driver-overview-metric driver-overview-arrival">
+            <span className="mu">{status === 'done' ? 'Finished at' : 'Expected school arrival'}</span>
+            <strong>{tripClock(summary.arrivalAtMs)}</strong>
+            <span className="mu">{status === 'idle' ? 'Start the trip for an ETA' : summary.outdated ? 'Estimate needs refresh' : status === 'done' ? 'Actual finish time' : 'Estimated arrival'}</span>
           </div>
         </div>
-        {!isDemo && status === 'active' && (
-          <div className="next-stop">
-            <label className="check">
-              <input type="checkbox" checked={monitorEnabled} disabled={busy} onChange={event => setMonitorEnabled(event.target.checked)} />
-              Automatic traffic monitoring
-            </label>
-            <p className="mu map-legend">Checks the current pickup order every two minutes while this trip page is visible. Significant traffic delays can trigger automatic reoptimization. Extra Google API usage applies.</p>
-            <p className="mu" role="status">{trafficCheck ? monitorMessages[trafficCheck.status] || 'Traffic check complete.' : monitorEnabled ? 'Waiting for the next traffic check.' : 'Automatic monitoring is off.'}</p>
-            {trafficCheck?.checkedAt && (
-              <p className="mu map-legend">
-                Last check: {new Date(trafficCheck.checkedAt).toLocaleTimeString('en-JO', { timeZone: 'Asia/Amman', hour: '2-digit', minute: '2-digit' })}
-                {' · '}Current-order travel time before any reroute: {mins(trafficCheck.durationSeconds / 60)} min
-                {' · '}Estimated traffic delay: {mins(trafficCheck.trafficDelaySeconds / 60)} min
-                {' · '}Checks: {trafficCheck.checks}/{trafficCheck.maxChecks}
-              </p>
-            )}
-          </div>
-        )}
-        {status === 'idle' && (
-          <p>
-            <Button
-              variant="pri"
-              className="full"
-              disabled={busy || !route.order.length || (!isDemo && trip.date !== data.today)}
-              onClick={() => update('start')}
-            >
-              Start Trip
-            </Button>
-          </p>
-        )}
-        {status === 'active' && !navigating && (next || endsAtSchool) && (
-          <div className="next-stop row">
+        <p className="mu driver-overview-estimate-note">{sourceLabel} {status !== 'done' && 'Travel-time estimates do not include unplanned pickup delays.'}</p>
+
+        <div className="card driver-overview-pickups">
+          <div className="row">
             <div>
-              <span className="mu">
-                {next ? `Next pickup · Stop ${nextIndex + 1}` : 'Next stop · School drop-off'}
-              </span>
-              <div>
-                <b>{next?.name ?? school.n}</b>
-              </div>
-              {next?.area && <span className="mu">{next.area}</span>}
+              <h3>Remaining students</h3>
+              <p className="mu">{count} of {total} picked up · {pending.length} remaining</p>
             </div>
-            <DirectionsLink destination={next ?? route.path.at(-1)} />
+            {active && <Button variant="pri" disabled={busy} onClick={() => onNavigate?.('navigation')}>Open navigation</Button>}
+            {status === 'idle' && <Button variant="pri" disabled={busy || !pending.length || (!isDemo && trip.date !== data.today)}
+              onClick={() => update('start')}>Start trip</Button>}
+            {status === 'done' && <Button disabled={busy} onClick={() => update('reset')}>Start new trip</Button>}
           </div>
-        )}
-        {status === 'active' && !isDemo && !navigating && (
-          <p>
-            <Button className="full" disabled={busy} onClick={() => update('reroute')}>
-              Regenerate route for remaining students
-            </Button>
-          </p>
-        )}
-        {status === 'active' && (!navigating || next) && (
-          <p>
-            <Button
-              variant={navigating ? '' : 'pri'}
-              className="full"
-              disabled={busy}
-              onClick={() => {
-                if (count < route.order.length) setConfirmFinish(true);
-                else update('finish');
-              }}
-            >
-              Finish Trip
-            </Button>
-          </p>
-        )}
-        {status === 'done' && (
-          <p>
-            <Button className="full" disabled={busy} onClick={() => update('reset')}>
-              Start new trip
-            </Button>
-          </p>
-        )}
-      </div>
-      {navigating ? (
-        <div className="card spaced">
-          <p className="mu map-legend">Optional external navigation</p>
-          {nextTarget && <DirectionsLink destination={nextTarget} />}
+          <progress className="driver-pickup-progress" max={Math.max(total, 1)} value={count} aria-label={`${count} of ${total} students picked up`} />
+          {pending.length ? (
+            <div className="driver-pickup-list">
+              <div className="driver-pickup-list-heading"><span>Pickup order</span><span>{status === 'idle' ? 'After start' : 'Pickup ETA'}</span></div>
+              {pending.map((student, index) => {
+                const estimate = summary.pickupEstimates[index];
+                return <div key={student.id} className={`driver-pickup-row ${index === 0 && active ? 'current-pickup' : ''}`}>
+                  <span className="num">{index + 1}</span>
+                  <div className="driver-pickup-person">
+                    <b>{student.name}</b>
+                    {student.area && <span className="mu">{student.area}</span>}
+                  </div>
+                  {index === 0 && active && <span className="driver-next-label">Next</span>}
+                  <b className="driver-pickup-eta">{status === 'idle' ? tripDuration(estimate?.seconds) : tripClock(estimate?.atMs)}</b>
+                </div>;
+              })}
+            </div>
+          ) : <p className="mu">{status === 'done' ? 'Trip finished. No pickups remain.' : 'All students picked up. Continue to the school.'}</p>}
+          {endsAtSchool && active && <div className="driver-pickup-row school-pickup-row">
+            <span className="num">S</span>
+            <div className="driver-pickup-person"><b>{school.n}</b><span className="mu">Final destination</span></div>
+            <b className="driver-pickup-eta">{tripClock(summary.arrivalAtMs)}</b>
+          </div>}
+          {status === 'active' && pending.length > 0 && <p className="mu map-legend">Individual pickup estimates follow the currently optimized route; school arrival also uses the latest valid whole-route traffic check.</p>}
         </div>
-      ) : <div className="card spaced">
-        <h3>
-          Pickup checklist ({count}/{route.order.length})
-        </h3>
-        {route.order.map((student, i) => {
-          const pickedUp = pickedUpIds.includes(student.id);
-          return (
-            <Stop key={student.id} number={i + 1} student={student}>
-              {pickedUp ? (
-                <span className="tag ok">✓ Picked up</span>
-              ) : status === 'active' ? (
-                <Button
-                  variant="sm pri"
-                  disabled={busy}
-                  aria-label={`Pick up ${student.name}`}
-                  onClick={() => update('pickup', student.id)}
-                >
-                  Pick up
-                </Button>
-              ) : (
-                <span className={status === 'done' ? 'tag sim' : 'tag'}>
-                  {status === 'done' ? 'Missed' : 'Waiting'}
-                </span>
-              )}
-            </Stop>
-          );
-        })}
-        {endsAtSchool && <Stop number="S" student={{ name: school.n, area: 'School drop-off' }} />}
-      </div>}
-      {confirmFinish && (
-        <Modal
-          title="Finish trip?"
-          busy={busy}
-          onClose={() => {
-            setConfirmFinish(false);
-            setError('');
-          }}
-        >
-          <p className="mu">Some students are still marked as waiting. Finish the run anyway?</p>
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="row modal-actions">
-            <Button
-              disabled={busy}
-              onClick={() => {
-                setConfirmFinish(false);
-                setError('');
-              }}
-            >
-              Cancel
-            </Button>
-            <Button variant="pri" disabled={busy} onClick={() => update('finish')}>
-              Finish anyway
-            </Button>
+        {!isDemo && active && <TrafficMonitoring enabled={monitorEnabled} busy={busy} setEnabled={setMonitorEnabled} check={trafficCheck} />}
+        {active && <div className="driver-overview-actions">
+          {!isDemo && <Button disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</Button>}
+          <Button disabled={busy} onClick={requestFinish}>Finish trip</Button>
+        </div>}
+        {isDemo && <p className="mu map-legend">Demo trip estimates are simulated.</p>}
+      </section>}
+
+      {showNavigation && <section hidden={!onNavigationPage} className="driver-dedicated-navigation" aria-label="Driver navigation">
+        <div className="row driver-navigation-header">
+          <Button onClick={() => onNavigate?.('trip')}>← Trip overview</Button>
+          <span className="mu">{count}/{total} picked up</span>
+        </div>
+        <div className="card navigation-card">
+          <div className="navigation-destination">
+            <div className="navigation-destination-icon" aria-hidden="true">{next ? count + 1 : 'S'}</div>
+            <div className="navigation-destination-text">
+              <span className="mu">{next ? 'Next pickup' : 'Final stop · School'}</span>
+              <h3>{next?.name ?? school.n}</h3>
+              {next?.area && <p className="mu">{next.area}</p>}
+            </div>
           </div>
-        </Modal>
-      )}
+          <DriverRouteMap route={route} navigation nextTarget={nextTarget}
+            liveLocation={gps.location} liveStatus={gps.status} navigationData={navigation} visible={onNavigationPage} />
+          {isDemo && <p className="mu map-legend">Live GPS is available when connected to the SmartRoute backend.</p>}
+          <div className="navigation-action-row">
+            {next ? <Button variant="pri" className="full" disabled={busy} onClick={() => update('pickup', next.id)}>Confirm pickup · {next.name}</Button>
+              : <Button variant="pri" className="full" disabled={busy} onClick={requestFinish}>Finish trip at school</Button>}
+          </div>
+          {!isDemo && <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</button>}
+          {!isDemo && <p className="mu navigation-gps-status" role="status">
+            {({
+              active: 'Live driver GPS is active.',
+              waiting: 'Waiting for device GPS. Allow location access.',
+              unavailable: 'GPS unavailable. Allow location access and keep the app open.',
+              inaccurate: 'GPS accuracy is too low. Waiting for a better fix.',
+              stale: 'GPS updates interrupted. Showing the last known location.',
+              paused: 'GPS tracking paused while this page is hidden.',
+            })[gps.status]}
+            {gps.location && ` Last fix: ${tripClock(gps.location.timestamp)} · ±${Math.round(gps.location.accuracy)} m.`}
+          </p>}
+          {nextTarget && <div className="navigation-external"><DirectionsLink destination={nextTarget} /></div>}
+        </div>
+      </section>}
+
+      {confirmFinish && <Modal title="Finish trip?" busy={busy} onClose={() => { setConfirmFinish(false); setError(''); }}>
+        <p className="mu">Some students are still marked as waiting. Finish the run anyway?</p>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="row modal-actions">
+          <Button disabled={busy} onClick={() => { setConfirmFinish(false); setError(''); }}>Cancel</Button>
+          <Button variant="pri" disabled={busy} onClick={() => update('finish')}>Finish anyway</Button>
+        </div>
+      </Modal>}
     </div>
   );
 }

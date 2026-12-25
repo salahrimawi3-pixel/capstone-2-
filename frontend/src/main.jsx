@@ -75,6 +75,10 @@ function App() {
     setData(previous => session.role === 'driver' ? retainNavigationSnapshot(previous, updated) : updated);
   };
   const props = { data, onSaved: setData, notify, refresh };
+  function navigateDashboard(nextView) {
+    setView(nextView);
+    window.scrollTo(0, 0);
+  }
   return (
     <>
       {page === 'landing' && <Landing onSignIn={() => go('login')} />}
@@ -89,10 +93,8 @@ function App() {
                 key={id}
                 className={view === id ? 'on' : ''}
                 aria-current={view === id ? 'page' : undefined}
-                onClick={() => {
-                  setView(id);
-                  window.scrollTo(0, 0);
-                }}
+                disabled={id === 'navigation' && data?.trip?.status !== 'active'}
+                onClick={() => navigateDashboard(id)}
               >
                 {label}
               </button>
@@ -107,7 +109,7 @@ function App() {
               <Records key={view} type={view} {...props} />
             )}
             {view === 'routes' && <Routes {...props} />}
-            {view === 'trip' && <DriverTrip {...props} />}
+            {session.role === 'driver' && ['trip', 'navigation'].includes(view) && <DriverTrip {...props} screen={view} onNavigate={navigateDashboard} />}
             {view === 'child' && (
               <ParentTrip data={data} refresh={refresh} />
             )}

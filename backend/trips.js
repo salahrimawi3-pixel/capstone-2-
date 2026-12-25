@@ -91,6 +91,25 @@ async function loadTrip(db, trip, bus) {
     pickedUpIds: stops.filter(row => ['PICKED_UP', 'DROPPED'].includes(row.STATUS)).map(row => String(row.STUDENT_ID)) };
 }
 
+// Both database timestamps and the database local clock use the same session
+// time zone. Return absolute milliseconds without parsing timezone-less dates
+// on a browser (or on Render, which may run in UTC).
+async function driverTripTiming(db, trip) {
+  const row = await first(db, `SELECT EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS CLOCK_MS,
+    EXTRACT(EPOCH FROM (LOCALTIMESTAMP - t.STARTED_AT)) AS START_AGE_SECONDS,
+    EXTRACT(EPOCH FROM (LOCALTIMESTAMP - t.FINISHED_AT)) AS FINISH_AGE_SECONDS,
+    EXTRACT(EPOCH FROM (LOCALTIMESTAMP - r.CREATED_AT)) AS ROUTE_AGE_SECONDS
+    FROM TRIPS t JOIN BUS_ROUTES r ON r.TRIP_ID = t.TRIP_ID AND r.VERSION = t.CURRENT_ROUTE_VERSION
+    WHERE t.TRIP_ID = :id`, { id: Number(trip.id) });
+  const timestamp = age => row?.CLOCK_MS != null && age != null && Number.isFinite(Number(age))
+    ? Math.round(Number(row.CLOCK_MS) - Number(age) * 1000) : null;
+  return {
+    startedAtMs: timestamp(row?.START_AGE_SECONDS),
+    finishedAtMs: timestamp(row?.FINISH_AGE_SECONDS),
+    routeCalculatedAtMs: timestamp(row?.ROUTE_AGE_SECONDS),
+  };
+}
+
 export async function dashboard(db, actor, childId, selectedTrip, freshRoute) {
   if (actor.role === 'admin') {
     const history = await db.rows(`SELECT t.TRIP_ID, t.BUS_ID, TO_CHAR(t.TRIP_DATE, 'YYYY-MM-DD') AS DAY,
@@ -110,6 +129,7 @@ export async function dashboard(db, actor, childId, selectedTrip, freshRoute) {
     const bus = tripRow ? (await buses(db, tripRow.BUS_ID))[0] : null;
     const driver = (await drivers(db)).find(row => row.id === String(actor.id));
     const trip = await loadTrip(db, tripRow, bus);
+    if (trip) trip.timing = await driverTripTiming(db, trip);
     // Speed readings belong only to the exact polyline and route version that
     // was just calculated. Do not persist them or expose them to parents.
     if (trip && freshRoute && String(freshRoute.tripId) === trip.id &&
