@@ -71,7 +71,7 @@ export function ParentDashboard({data:initial,account}) {
   const afternoon=type==='AFTERNOON';
   const [error,setError]=useState(''),[fresh,setFresh]=useState(Date.now()),[now,setNow]=useState(Date.now()),[modal,setModal]=useState(null);
   const [history,setHistory]=useState(null),[requests,setRequests]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
-  const [absenceDate,setAbsenceDate]=useState(initial.today),[enabled,setEnabled]=useState(false);
+  const [absenceDate,setAbsenceDate]=useState(initial.today),[cancelDate,setCancelDate]=useState(''),[enabled,setEnabled]=useState(false);
   const known=useRef(new Set()), busyRef=useRef(false), forceRefresh=useRef(null);
 
   useEffect(()=>{
@@ -125,6 +125,17 @@ export function ParentDashboard({data:initial,account}) {
     catch(e){setError(e.message);}
     finally{busyRef.current=false;setBusy(false);}
   }
+  async function undoAbsence(){
+    if(busyRef.current||!cancelDate)return;
+    busyRef.current=true;setBusy(true);setError('');
+    try{
+      const result=await api.cancelAbsence(child.id,cancelDate);
+      setData(previous=>({...previous,details:previous.details?{...previous.details,absences:previous.details.absences.filter(a=>a.date!==cancelDate),notifications:(previous.details.notifications??[]).filter(n=>n.type!=='absence-'+cancelDate)}:previous.details}));
+      setNotice(result.status==='already_cancelled'?'This absence is already cancelled.':result.plansUpdated?'Absence cancelled. The affected planned trips have been updated.':'Absence cancelled. Your child is eligible for both trips again.');
+      setModal(null);setCancelDate('');busyRef.current=false;forceRefresh.current?.();
+    }catch(e){setError(e.message);}
+    finally{busyRef.current=false;setBusy(false);}
+  }
   async function enableNotices(){
     if(typeof Notification==='undefined'){setNotice('This browser does not support device notifications. In-app alerts remain available.');return;}
     try{const permission=await Notification.requestPermission();setEnabled(permission==='granted');setNotice(permission==='granted'?'Device alerts enabled while this dashboard is open.':'In-app alerts remain available.');}catch{setNotice('Device alerts are unavailable. In-app alerts remain available.');}
@@ -150,7 +161,12 @@ export function ParentDashboard({data:initial,account}) {
       </section>
       <div className="grid g2">
         <section className="card"><h3>Driver & bus</h3><p><b>{driver?.name??'Not assigned'}</b></p><p>{bus?'Bus '+bus.id+' · '+bus.plate:'No bus assigned'}</p>{driver?.phone&&<a className="btn" href={'tel:'+driver.phone}>Call {driver.phone}</a>}</section>
-        <section className="card"><h3>Report absence</h3><p className="mu">Report a full-day absence before boarding. Both morning and afternoon trips are affected.</p><label>Date<input type="date" value={absenceDate||data.today} min={data.today} max={maxDate} onChange={e=>setAbsenceDate(e.target.value)}/></label><Button variant="pri" disabled={already||blocked||!absenceDate||busy} onClick={()=>setModal('absence')}>{already?'Already reported':blocked?'Trip already started or closed':'Report absence'}</Button>{details?.absences?.length>0&&<p className="mu">Reported dates: {details.absences.map(a=>a.date).join(', ')}</p>}</section>
+        <section className="card"><h3>Report absence</h3><p className="mu">Report a full-day absence before boarding. Both morning and afternoon trips are affected.</p><label>Date<input type="date" value={absenceDate||data.today} min={data.today} max={maxDate} onChange={e=>setAbsenceDate(e.target.value)}/></label><Button variant="pri" disabled={already||blocked||!absenceDate||busy} onClick={()=>setModal('absence')}>
+          {already?'Already reported':blocked?'Trip already started or closed':'Report absence'}</Button>
+          {details?.absences?.length>0&&<div className="parent-absence-list"><h4>Reported absences</h4><ul>
+            {details.absences.map(a=><li key={a.date}><div><strong>{a.date}</strong><small className="mu">{a.date===data.today?'Today · contact the school to change':a.canCancel?'Morning and afternoon':'Reported by another guardian'}</small></div>
+              {a.canCancel&&a.date>data.today&&<Button variant="sm" disabled={busy} onClick={()=>{setError('');setCancelDate(a.date);setModal('cancel-absence');}}>Undo absence</Button>}</li>)}
+          </ul></div>}</section>
       </div>
       <section className="card"><div className="row"><h3>Notifications</h3><Button variant="sm" onClick={enableNotices} disabled={enabled}>{enabled?'Device alerts enabled':'Enable device alerts'}</Button></div>
         <p className="mu map-legend">Alerts work while this page is open.</p>
@@ -160,7 +176,8 @@ export function ParentDashboard({data:initial,account}) {
     {tab==='history'&&<section className="card sc"><h3>Trip history for {child.name}</h3><p className="mu">Recorded boarding and destination arrival times (Jordan time).</p>{history===null?<p>Loading…</p>:history.length?<Table columns={[['Date','date'],['Trip type','typeText'],['Bus','plate'],['Status','statusText'],['Boarding','pickupText'],['Arrival','arrivalText']]} rows={history.map(h=>({...h,typeText:h.type==='AFTERNOON'?'Afternoon':h.type==='MORNING'?'Morning':'Full day',statusText:({DROPPED:h.type==='AFTERNOON'?'Arrived at home':'Arrived at school',ABSENT:'Absent / missed',REPORTED_ABSENT:'Reported absent',PICKED_UP:'Picked up'})[h.status]??h.status,pickupText:when(h.pickup),arrivalText:when(h.arrival)}))}/>:<p>No completed trips yet.</p>}</section>}
     {tab==='requests'&&<section className="card"><div className="row"><h3>Requests for {child.name}</h3><div className="actions"><Button onClick={()=>setModal('ISSUE')}>Report issue</Button><Button variant="pri" onClick={()=>setModal('LOCATION')}>Change pickup location</Button></div></div>
       {requests===null?<p>Loading…</p>:requests.length?requests.map(r=><div className="parent-request-item" key={r.id}><div className="row"><b>{requestLabel[r.kind]}</b><span className="tag">{r.status}</span></div><p>{r.message}</p>{r.address&&<p className="mu">{r.address}</p>}<p className="mu">{when(r.created)}</p>{r.note&&<p><b>School response:</b> {r.note}</p>}</div>):<p>No requests submitted.</p>}</section>}
-    {modal==='absence'&&<Modal title="Confirm absence" busy={busy} onClose={()=>setModal(null)}><p>{child.name} will not use either school bus trip on {absenceDate}. This can immediately change the route; contact the school if your plans change.</p>{error&&<p className="error">{error}</p>}<div className="row modal-actions"><Button disabled={busy} onClick={()=>setModal(null)}>Cancel</Button><Button variant="pri" disabled={busy} onClick={sendAbsence}>{busy?'Reporting…':'Confirm absence'}</Button></div></Modal>}
+    {modal==='absence'&&<Modal title="Confirm absence" busy={busy} onClose={()=>setModal(null)}><p>{child.name} will not use either school bus trip on {absenceDate}. This affects both trips. You can undo a future absence before its scheduled day.</p>{error&&<p className="error">{error}</p>}<div className="row modal-actions"><Button disabled={busy} onClick={()=>setModal(null)}>Cancel</Button><Button variant="pri" disabled={busy} onClick={sendAbsence}>{busy?'Reporting…':'Confirm absence'}</Button></div></Modal>}
+    {modal==='cancel-absence'&&<Modal title="Undo absence" busy={busy} onClose={()=>{setModal(null);setCancelDate('');}}><p>Cancel {child.name}’s absence for <strong>{cancelDate}</strong>? They will be eligible for both the morning pickup and afternoon drop-off again.</p>{error&&<p className="error" role="alert">{error}</p>}<div className="row modal-actions"><Button disabled={busy} onClick={()=>{setModal(null);setCancelDate('');}}>Keep absence</Button><Button variant="pri" disabled={busy} onClick={undoAbsence}>{busy?'Cancelling…':'Undo absence'}</Button></div></Modal>}
     {['ISSUE','LOCATION'].includes(modal)&&<RequestForm child={child} kind={modal} onClose={()=>setModal(null)} onSaved={setRequests}/>}
     </>}
   </div>;

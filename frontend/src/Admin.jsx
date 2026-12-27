@@ -67,11 +67,11 @@ export function Overview({ data }) {
           {history.length === 0 && <p className="mu">Saved trips will appear here.</p>}
           {[...history].reverse().map((item) => (
             <div className="chart-row" key={item.id}>
-              {item.date} · {item.type==='AFTERNOON'?'Afternoon':'Morning'}: {item.km}
-              <div
+              {item.date} · {item.type==='AFTERNOON'?'Afternoon':'Morning'}: {item.km==null?'Waiting for estimate':item.km}
+              {item.km!=null&&<div
                 className={`bar ${item.by === 'Manual' ? 'manual' : ''}`}
                 style={{ width: `${(item.km / maximum) * 100}%` }}
-              />
+              />}
             </div>
           ))}
         </div>

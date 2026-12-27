@@ -92,6 +92,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const [monitorEnabled, setMonitorEnabled] = useState(true);
   const [trafficCheck, setTrafficCheck] = useState(null);
   const working = useRef(false);
+  const operationEpoch=useRef(0);
   const { driver, bus, trip } = data;
   const afternoon=trip?.type==='AFTERNOON';
   const stopAction=afternoon?'dropoff':'pickup';
@@ -102,24 +103,26 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const tripId = trip?.id;
   const routeVersion = trip?.route?.version;
   const tripStatus = trip?.status;
-  const navigating = !isDemo && Boolean(driver && bus && trip?.route) && tripStatus === 'active' && (!afternoon || !!trip.route.remainingOrder?.length);
+  const remainingCount=trip?.route?pendingStudents(trip.route,trip.pickedUpIds??[]).length:0;
+  const guidancePending=Boolean(trip?.route?.guidancePending);
+  const navigating = !isDemo && Boolean(driver && bus && trip?.route) && tripStatus === 'active' && (!afternoon || remainingCount>0);
   const gps = useLiveDriverLocation(tripId, navigating);
   useFleetPublisher(tripId, navigating, gps);
   // Reuse a recent device fix rather than wait for a second GPS lookup.
-  const recentLocation = () => isFreshLocation(gps.latest.current)
+  const recentLocation = (precise=false) => isFreshLocation(gps.latest.current)&&(!precise||gps.latest.current.accuracy<=100)
     ? Promise.resolve(gps.latest.current) : currentDriverLocation();
   useEffect(() => {
-    if (isDemo || !driver || !bus || !tripId || !navigating || !monitorEnabled) return;
+    if (isDemo || !driver || !bus || !tripId || !navigating || !monitorEnabled || guidancePending) return;
     let cancelled = false;
     let timer;
     async function tick() {
       try {
         if (cancelled || document.hidden || working.current) return;
-        const location = await recentLocation();
+        const location = await recentLocation(afternoon);
         // Manual actions take priority while the automatic GPS reading is pending.
         if (cancelled || document.hidden || working.current) return;
         if (!location) { setTrafficCheck({ status: 'gps_unavailable' }); return; }
-        working.current = true;
+        working.current = true;operationEpoch.current++;
         setBusy(true);
         try {
           const result = await api.checkTraffic(tripId, routeVersion, location);
@@ -140,7 +143,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     // No immediate duplicate request after starting, picking up, or rerouting.
     timer = setTimeout(tick, checkIntervalMs);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [tripId, tripStatus, routeVersion, monitorEnabled, onSaved, Boolean(driver), Boolean(bus)]);
+  }, [tripId, tripStatus, routeVersion, monitorEnabled, onSaved, Boolean(driver), Boolean(bus), navigating, guidancePending, afternoon]);
 
   // Listen for parent absences and server-side route changes without requesting
   // Google routes or remounting the current navigation map.
@@ -151,18 +154,24 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     async function tick() {
       try {
         if (stopped || document.hidden || working.current) return;
-        working.current = true;
-        try { await refresh(undefined,tripId); } catch (failure) { if(failure.status===404) await refresh().catch(()=>{}); }
-        finally { working.current = false; }
+        // Read-only polling must never block a driver's confirmation button.
+        // Ignore a response if a manual operation began or the route changed.
+        const readEpoch=operationEpoch.current;
+        try {
+          let snapshot;
+          try{snapshot=await api.dashboard('driver',undefined,tripId);}
+          catch(failure){if(failure.status!==404)throw failure;snapshot=await api.dashboard('driver');}
+          if(!stopped&&!working.current&&readEpoch===operationEpoch.current)onSaved(snapshot);
+        }catch{/* Manual refresh remains available. */}
       } finally { if (!stopped) timer = setTimeout(tick, 15000); }
     }
     timer = setTimeout(tick,15000);
     return () => { stopped=true; clearTimeout(timer); };
-  }, [tripId, routeVersion, tripStatus]);
+  }, [tripId, routeVersion, tripStatus, onSaved]);
 
   async function reload() {
     if (working.current) return;
-    working.current = true;
+    working.current = true;operationEpoch.current++;
     setBusy(true);
     setError('');
     try { await refresh(undefined,tripStatus==='active'?tripId:undefined); }
@@ -171,7 +180,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   }
   async function startRun(choice,confirmBoarding) {
     if(working.current)return;
-    working.current=true;setBusy(true);setError('');
+    working.current=true;operationEpoch.current++;setBusy(true);setError('');
     try{
       const location=choice.type==='MORNING'?await currentDriverLocation():undefined;
       if(choice.type==='MORNING'&&(!isFreshLocation(location)||location.accuracy>100))
@@ -198,7 +207,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
 
   async function rerouteNavigation(location, targetId) {
     if (working.current || !navigating || document.hidden) return null;
-    working.current = true;
+    working.current = true;operationEpoch.current++;
     setBusy(true);
     try {
       const result = await api.rerouteNavigation(tripId, routeVersion, targetId, location);
@@ -214,14 +223,21 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
 
   async function update(action, studentId) {
     if (working.current) return;
-    working.current = true;
+    working.current = true;operationEpoch.current++;
     setBusy(true);
     setError('');
     try {
       const needsLocation = !isDemo && ['start', 'pickup', 'dropoff', 'reroute'].includes(action);
-      const location = needsLocation && !(afternoon&&action==='dropoff'&&route.remainingOrder?.length===1)
-        ? (afternoon?await currentDriverLocation():await recentLocation()) : undefined;
-      onSaved(await api.updateTrip(action, studentId, trip.id, location, afternoon && boarding));
+      // A drop-off confirms an actual student handover, not a GPS reading.
+      // Use a good recent device fix immediately; the backend can use its
+      // fresh fleet fix or save the confirmation and defer road guidance.
+      let location;
+      if(afternoon&&action==='dropoff'){
+        const fix=gps.latest.current;
+        if(remainingStudents.length>1&&isFreshLocation(fix)&&fix.accuracy<=100)location=fix;
+      }else if(needsLocation)location=await recentLocation(afternoon);
+      const updated=await api.updateTrip(action, studentId, trip.id, location, afternoon && boarding);
+      onSaved(updated);
       setTrafficCheck(null);
       if (action === 'start' || action === 'reset') setMonitorEnabled(true);
       setConfirmFinish(false);
@@ -229,7 +245,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         {
           start: 'Trip started',
           pickup: 'Marked as picked up',
-          dropoff: 'Marked as dropped off',
+          dropoff: updated.trip?.route?.guidancePending?'Drop-off confirmed. Road guidance will resume when available.':'Marked as dropped off',
           finish: 'Trip finished',
           reset: 'Trip reset. All students are waiting again.',
           reroute: 'Road refreshed. Stop order unchanged.',
@@ -244,13 +260,13 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   }
 
   if(!isDemo&&status==='active'&&afternoon&&!next)return <div className="centered driver">
-    <h2>Drop-off</h2>
+    <div className="row"><h2>Drop-off complete</h2><Button disabled={busy} onClick={reload}>Refresh trip</Button></div>
     <div className="card driver-run-completion">
       <span className="driver-mode-icon"><Icon name="home" size={30}/></span>
       <h3>All home drop-offs confirmed</h3>
       <p className="mu">{count} students dropped off. Finish this run to return to the trip choices.</p>
       {error&&<p className="error" role="alert">{error}</p>}
-      <Button className="full" variant="pri" disabled={busy} onClick={()=>update('finish')}>{busy?'Saving…':'Finish drop-off'}</Button>
+      <Button className="full" variant="pri" disabled={busy} onClick={()=>update('finish')}>{busy?'Saving…':'Finish trip'}</Button>
     </div>
   </div>;
 
@@ -289,6 +305,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
               {next ? <Button variant="pri" className="full" disabled={busy} onClick={() => update(stopAction, next.id)}>Confirm {actionLabel} · {next.name}</Button>
                 : <Button variant="pri" className="full" disabled={busy} onClick={() => update('finish')}>Finish trip at school</Button>}
             </div>
+            {guidancePending&&<p className="banner" role="status">Drop-off saved. The next student is ready; road guidance is being recovered. Refresh the remaining route while safely parked if needed.</p>}
             <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Refresh remaining route</button>
             <p className="mu navigation-gps-status" role="status">
               {({
@@ -306,11 +323,11 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         <div className="grid driver-stats">
           <div>
             <span className="mu">{status === 'active' ? 'Remaining distance (last plan)' : 'Distance'}</span>
-            <div className="big">{km(route.optimized.km)} km</div>
+            <div className="big">{route.optimized.km==null?'—':km(route.optimized.km)+' km'}</div>
           </div>
           <div>
             <span className="mu">{status === 'active' ? 'Remaining duration (last plan)' : 'Duration'}</span>
-            <div className="big">{mins(route.optimized.minutes)} min</div>
+            <div className="big">{route.optimized.minutes==null?'—':mins(route.optimized.minutes)+' min'}</div>
           </div>
           <div>
             <span className="mu">Status</span>
@@ -326,7 +343,11 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             </li>)}
           </ol> : <p className="mu">{afternoon?'All home drop-offs confirmed.':'All students picked up. Continue to school.'}</p>}
         </section>}
-        {!isDemo && navigating && (
+        {!isDemo&&status==='active'&&afternoon&&<div className="dropoff-finish-control">
+          <Button className="full" variant="pri" disabled={busy||remainingStudents.length>0} onClick={()=>update('finish')}>Finish trip</Button>
+          {remainingStudents.length>0&&<small className="mu">Available after all {remainingStudents.length} remaining home drop-offs are confirmed.</small>}
+        </div>}
+        {!isDemo && navigating && !guidancePending && (
           <div className="next-stop">
             <label className="check">
               <input type="checkbox" checked={monitorEnabled} disabled={busy} onChange={event => setMonitorEnabled(event.target.checked)} />

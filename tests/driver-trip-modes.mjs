@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { ammanDay, dashboard, planInputs, savePlan, updateTrip, readAdminTrip, regenerateRemainingRoute, startDriverRun } from '../backend/trips.js';
 import { buildRoute } from '../backend/routing.js';
-import { reportAbsence, parentHistory } from '../backend/parentServices.js';
+import { reportAbsence, cancelAbsence, parentHistory, adminParentInbox } from '../backend/parentServices.js';
 import { adminAnalytics, recordFleetLocation } from '../backend/fleetAnalytics.js';
 const sqlite = new DatabaseSync(':memory:');
 // Minimal relational fixture with the columns used by the production trip code.
@@ -114,11 +114,20 @@ assert.equal(view.route.path.at(-1).id,view.route.remainingOrder.at(-1).id);
 await assert.rejects(update(pm.id,'finish'),/all home drop-offs/);
 const target=view.route.remainingOrder[0].id;
 const count=calls.length;
-await assert.rejects(update(pm.id,'dropoff',{studentId:target}),/GPS is unavailable/);
-assert.deepEqual((await trip(pm.id)).pickedUpIds,[],'Failed GPS validation rolls back the stop change');
-assert.equal(calls.length,count);
+await update(pm.id,'dropoff',{studentId:target});
+let deferred=await trip(pm.id);
+assert.deepEqual(deferred.pickedUpIds,[target],'A confirmed drop-off persists even without GPS');
+assert.equal(deferred.route.guidancePending,true);
+assert.equal(deferred.route.optimized.km,null);
+assert.equal(deferred.route.optimized.minutes,null);
+assert.equal(deferred.route.encodedPolyline,null);
+assert.equal(deferred.route.path.length,1,'No fabricated origin or road line');
+assert.equal(calls.length,count,'No Google call without a usable GPS origin');
+await assert.rejects(update(pm.id,'finish'),/all home drop-offs/);
+await update(pm.id,'dropoff',{studentId:target});assert.equal(calls.length,count,'Retry is idempotent');
 const current=loc(31.953,35.904);
-await update(pm.id,'dropoff',{studentId:target,location:current});
+await update(pm.id,'reroute',{location:current});
+assert.equal((await trip(pm.id)).route.guidancePending,false);
 assert.equal(calls.at(-1).options.mode,'ordered');
 assert.deepEqual(calls.at(-1).origin,{lat:current.lat,lng:current.lng});
 const before=calls.length;
@@ -127,6 +136,9 @@ assert.equal(calls.length,before);
 const last=(await trip(pm.id)).route.remainingOrder[0].id;
 await update(pm.id,'dropoff',{studentId:last});
 assert.equal(calls.length,before,'Last home needs no routing or GPS');
+const finalView=await trip(pm.id);
+assert.equal(finalView.status,'active');assert.equal(finalView.route.remainingOrder.length,0);
+assert.deepEqual(finalView.route.path,[],'Do not return to school after last home');
 await update(pm.id,'finish');
 assert.equal(getStatus(pm.id),'COMPLETED');
 const pm2=await start('AFTERNOON');
@@ -152,3 +164,80 @@ assert.equal((await options())[0].students.length,2);
 assert.equal((await adminAnalytics(db,admin)).trips.filter(t=>t.status==='COMPLETED').length,5);
 assert.equal((await parentHistory(db,parent,'1')).filter(r=>r.status==='DROPPED').length,5);
 console.log('PASS: no schedule or admin plan required, both reusable modes, authorized current roster and absence exclusion, named location errors, one optimization at start, actual GPS reroute, final drop-off and independent completion history.');
+
+// The API may fail after an accurate GPS fix: confirm the handover anyway.
+const pm3=await start('AFTERNOON');
+const pm3target=(await trip(pm3.id)).route.remainingOrder[0].id;
+let failedCalls=0;
+await transaction(()=>updateTrip(db,driver,{action:'dropoff',tripId:pm3.id,studentId:pm3target,location:loc()},async()=>{
+  failedCalls++;throw new Error('Mock road service unavailable');
+},'test'));
+assert.equal(failedCalls,1);
+assert.equal((await trip(pm3.id)).route.guidancePending,true);
+assert.deepEqual((await trip(pm3.id)).pickedUpIds,[pm3target]);
+const lastHome=(await trip(pm3.id)).route.remainingOrder[0].id;
+await update(pm3.id,'dropoff',{studentId:lastHome});
+await update(pm3.id,'finish');assert.equal(getStatus(pm3.id),'COMPLETED');
+assert.equal(sqlite.prepare('SELECT COUNT(*) AS N FROM FLEET_LIVE_POSITIONS WHERE TRIP_ID=?').get(pm3.id).N,0);
+
+// Future absence cancellation: authorization, both trip types, no matrix on
+// ordered replan, restored roster, idempotent retry and rollback on failure.
+const future=offset=>new Date(Date.parse(day)+offset*86400000).toISOString().slice(0,10);
+const parent2={id:3,role:'parent'};
+sqlite.exec("INSERT INTO USERS(USER_ID,NAME,USER_ROLE) VALUES(3,'Other guardian','parent'); INSERT INTO STUDENT_GUARDIANS VALUES(1,3)");
+const noPlan=future(2);
+await transaction(()=>reportAbsence(db,parent,{childId:'1',date:noPlan},()=>{throw Error('Unexpected replan')}));
+assert.equal((await dashboard(db,parent,'1')).details.absences.find(a=>a.date===noPlan).canCancel,true);
+assert.equal((await dashboard(db,parent2,'1')).details.absences.find(a=>a.date===noPlan).canCancel,false);
+await assert.rejects(transaction(()=>cancelAbsence(db,parent2,{childId:'1',date:noPlan})),/Only the parent/);
+await assert.rejects(transaction(()=>cancelAbsence(db,{id:99,role:'parent'},{childId:'1',date:noPlan})),/not linked/);
+await assert.rejects(transaction(()=>cancelAbsence(db,parent,{childId:'2',date:day})),/future absences/);
+const beforeUndo=calls.length;
+assert.deepEqual(await transaction(()=>cancelAbsence(db,parent,{childId:'1',date:noPlan})),{status:'cancelled',plansUpdated:0});
+assert.equal((await transaction(()=>cancelAbsence(db,parent,{childId:'1',date:noPlan}))).status,'already_cancelled');
+assert.equal(calls.length,beforeUndo);
+assert.ok(!(await adminParentInbox(db,admin)).absences.some(a=>a.date===noPlan));
+const makePlan=async (date,type,ids,key)=>{
+  const plan=await planInputs(db,{busId:1,date,studentIds:ids,tripType:type});
+  return savePlan(db,{...plan,id:key,route:await buildRoute(plan.bus.school,plan.bus.school,plan.stops,null,type)});
+};
+const futureDay=future(3);
+const amPlan=await makePlan(futureDay,'MORNING',['1','2','3'],'cancel-am');
+const pmPlan=await makePlan(futureDay,'AFTERNOON',['1','2','3'],'cancel-pm');
+const plannedReplan=async id=>regenerateRemainingRoute(db,id,builder,null,undefined,undefined,'ADMIN',true);
+await transaction(()=>reportAbsence(db,parent,{childId:'1',date:futureDay},plannedReplan));
+assert.equal(sqlite.prepare("SELECT STATUS FROM TRIP_STOPS WHERE TRIP_ID=? AND STUDENT_ID=1").get(amPlan).STATUS,'ABSENT');
+await assert.rejects(transaction(()=>cancelAbsence(db,parent,{childId:'1',date:futureDay},async()=>{throw Error('Mock persistence failure')})),/Mock persistence failure/);
+assert.ok(sqlite.prepare('SELECT * FROM PARENT_ABSENCES WHERE STUDENT_ID=1 AND ABSENCE_DATE=?').get(futureDay),'Rollback preserves the report');
+const renewed=[];
+const fixedReplan=id=>regenerateRemainingRoute(db,id,(origin,school,stops,key,type,opts)=>{
+  renewed.push(id);return builder(origin,school,stops,key,type,{...opts,mode:'ordered'});
+},null,undefined,undefined,'ADMIN',true);
+assert.deepEqual(await transaction(()=>cancelAbsence(db,parent,{childId:'1',date:futureDay},fixedReplan)),{status:'cancelled',plansUpdated:2});
+assert.deepEqual(renewed,[amPlan,pmPlan]);
+for(const id of [amPlan,pmPlan]){
+  const view=await trip(id);
+  assert.equal(view.route.remainingOrder.length,3);
+  assert.ok(view.route.remainingOrder.some(s=>s.id==='1'));
+}
+assert.ok(calls.slice(-2).every(c=>c.options.mode==='ordered'));
+// Plans created while a child was absent omit their stop entirely. Restore it
+// if capacity permits; refuse the whole cancellation rather than overbook.
+const omittedDay=future(4);
+await transaction(()=>reportAbsence(db,parent,{childId:'1',date:omittedDay},plannedReplan));
+const omittedPlan=await makePlan(omittedDay,'MORNING',['1','2','3'],'cancel-omitted');
+assert.equal((await trip(omittedPlan)).route.remainingOrder.length,2);
+sqlite.exec('UPDATE BUSES SET CAPACITY=2 WHERE BUS_ID=1');
+await assert.rejects(transaction(()=>cancelAbsence(db,parent,{childId:'1',date:omittedDay},fixedReplan)),/full/);
+assert.ok(sqlite.prepare('SELECT * FROM PARENT_ABSENCES WHERE STUDENT_ID=1 AND ABSENCE_DATE=?').get(omittedDay));
+sqlite.exec('UPDATE BUSES SET CAPACITY=6 WHERE BUS_ID=1');
+assert.deepEqual(await transaction(()=>cancelAbsence(db,parent,{childId:'1',date:omittedDay},fixedReplan)),{status:'cancelled',plansUpdated:1});
+assert.equal((await trip(omittedPlan)).route.remainingOrder.length,3);
+// An older manual subset that did not contain the student remains unchanged.
+const subsetDay=future(5);
+const subset=await makePlan(subsetDay,'AFTERNOON',['3'],'older-subset');
+sqlite.prepare("UPDATE BUS_ROUTES SET CREATED_AT='2000-01-01' WHERE TRIP_ID=?").run(subset);
+await transaction(()=>reportAbsence(db,parent,{childId:'1',date:subsetDay},plannedReplan));
+assert.deepEqual(await transaction(()=>cancelAbsence(db,parent,{childId:'1',date:subsetDay},fixedReplan)),{status:'cancelled',plansUpdated:0});
+assert.deepEqual((await trip(subset)).route.remainingOrder.map(s=>s.id),['3']);
+console.log('PASS: missing GPS and routing outage preserve confirmed drop-off; final home and finish require no routing; authorized future absence undo restores both plans, respects manual subsets/capacity, is idempotent and rolls back safely.');

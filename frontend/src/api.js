@@ -261,6 +261,7 @@ const server = {
   parentHistory: childId => request('/parent/history?childId='+encodeURIComponent(childId)),
   parentRequests: childId => request('/parent/requests?childId='+encodeURIComponent(childId)),
   createParentRequest: body => request('/parent/requests',{method:'POST',body}),
+  cancelAbsence: (childId,date) => request('/parent/absence',{method:'DELETE',body:{childId,date}}),
   reportAbsence: (childId,date) => request('/parent/absence',{method:'POST',body:{childId,date}}),
   parentInbox: () => request('/admin/parent-inbox'),
   reviewParentRequest: (id,body) => request('/admin/parent-inbox/'+encodeURIComponent(id),{method:'PATCH',body}),

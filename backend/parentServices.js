@@ -48,6 +48,67 @@ export async function reportAbsence(db, actor, body, replan) {
   return {status:trips.length?'route_updated':'reported'};
 }
 
+// Only the reporting guardian may undo a future full-day absence. Lock the
+// bus before the student, as in reportAbsence/savePlan/startDriverRun.
+export async function cancelAbsence(db,actor,body,replan){
+  const child=await ownedChild(db,actor,body.childId);
+  const student=Number(child.STUDENT_ID),bus=child.BUS_ID,day=body.date;
+  expect(isoDay(day)&&day>parentToday(),'Only future absences can be cancelled. Contact the school for today or past dates.',409);
+  const vehicle=bus==null?null:await first(db,'SELECT BUS_ID,CAPACITY FROM BUSES WHERE BUS_ID=:bus FOR UPDATE',{bus});
+  const locked=await first(db,'SELECT BUS_ID FROM STUDENTS WHERE STUDENT_ID=:student FOR UPDATE',{student});
+  expect(locked&&locked.BUS_ID===bus,'Bus assignment changed. Refresh and retry.',409);
+  await ownedChild(db,actor,student);
+  // Recheck the date after acquiring locks (the day could have changed).
+  expect(day>parentToday(),'Only future absences can be cancelled. Contact the school for today.',409);
+  const report=await first(db,"SELECT REPORTED_BY FROM PARENT_ABSENCES WHERE STUDENT_ID=:student AND ABSENCE_DATE=TO_DATE(:day, 'YYYY-MM-DD') FOR UPDATE",{student,day});
+  if(!report)return {status:'already_cancelled',plansUpdated:0};
+  expect(Number(report.REPORTED_BY)===Number(actor.id),'Only the parent who reported this absence can cancel it.',403);
+  const candidates=bus==null?[]:await db.rows(`SELECT TRIP_ID FROM TRIPS WHERE BUS_ID=:bus
+    AND TRIP_DATE=TO_DATE(:day, 'YYYY-MM-DD') AND STATUS <> 'CANCELLED' ORDER BY TRIP_ID`,{bus,day});
+  const restore=[];
+  for(const candidate of candidates){
+    const id=candidate.TRIP_ID;
+    const trip=await first(db,'SELECT STATUS, CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID=:id FOR UPDATE',{id});
+    if(trip?.STATUS==='CANCELLED')continue;
+    expect(trip?.STATUS==='PLANNED','A trip for this date has already started or finished. Contact the school.',409);
+    const stop=await first(db,'SELECT STATUS FROM TRIP_STOPS WHERE TRIP_ID=:id AND STUDENT_ID=:student',{id,student});
+    if(stop){
+      expect(['ABSENT','PENDING'].includes(stop.STATUS),'The student stop has already been confirmed. Contact the school.',409);
+      if(stop.STATUS==='ABSENT')restore.push({id,existing:true});
+    }else{
+      // A plan generated while the absence was recorded excludes this child.
+      // Restore the child to that plan; leave an older, unrelated manual subset
+      // untouched. A new driver-run roster will include the child automatically.
+      const newPlan=await first(db,`SELECT ROUTE_ID FROM BUS_ROUTES WHERE TRIP_ID=:id AND VERSION=:version
+        AND CREATED_AT >= (SELECT REPORTED_AT FROM PARENT_ABSENCES WHERE STUDENT_ID=:student AND ABSENCE_DATE=TO_DATE(:day, 'YYYY-MM-DD'))`,{id,version:trip.CURRENT_ROUTE_VERSION,student,day});
+      if(newPlan)restore.push({id,existing:false});
+    }
+  }
+  // Validate every affected plan before changing any attendance records.
+  let location;
+  for(const item of restore){
+    const cap=Math.min(25,Number(vehicle?.CAPACITY??30));
+    const count=await first(db,"SELECT COUNT(*) AS N FROM TRIP_STOPS WHERE TRIP_ID=:id AND STATUS='PENDING'",{id:item.id});
+    expect(Number(count.N)<cap,'A planned bus is full. Ask the school to adjust the plan before cancelling this absence.',409);
+    if(!location)location=await first(db,'SELECT LATITUDE,LONGITUDE,ADDRESS FROM STUDENT_LOCATIONS WHERE STUDENT_ID=:student AND IS_DEFAULT=1 ORDER BY LOCATION_ID FETCH FIRST 1 ROW ONLY',{student});
+    expect(location&&Number.isFinite(Number(location.LATITUDE))&&Number.isFinite(Number(location.LONGITUDE))&&Number(location.LATITUDE)>=29&&Number(location.LATITUDE)<=33.5&&Number(location.LONGITUDE)>=34.8&&Number(location.LONGITUDE)<=39.4,
+      'The pickup location is unavailable. Ask the school to update it before cancelling.',409);
+  }
+  expect(!restore.length||typeof replan==='function','Route updating is unavailable. Try again.',503);
+  await db.execute("DELETE FROM PARENT_ABSENCES WHERE STUDENT_ID=:student AND ABSENCE_DATE=TO_DATE(:day, 'YYYY-MM-DD') AND REPORTED_BY=:parent",{student,day,parent:actor.id});
+  for(const item of restore){
+    const id=item.id;
+    if(item.existing)await db.execute("UPDATE TRIP_STOPS SET STATUS='PENDING', ETA_OFFSET_SECONDS=NULL, ACTUAL_TIME=NULL, APPROACHED_AT=NULL WHERE TRIP_ID=:id AND STUDENT_ID=:student AND STATUS='ABSENT'",{id,student});
+    else{
+      const order=await first(db,'SELECT COALESCE(MAX(STOP_ORDER),0) AS LAST_ORDER, COALESCE(MAX(BASELINE_ORDER),0) AS LAST_BASELINE FROM TRIP_STOPS WHERE TRIP_ID=:id',{id});
+      await db.execute(`INSERT INTO TRIP_STOPS (TRIP_ID,STOP_ORDER,BASELINE_ORDER,STUDENT_ID,LATITUDE,LONGITUDE,ADDRESS)
+        VALUES (:id,:position,:baseline,:student,:lat,:lng,:area)`,{id,position:Number(order.LAST_ORDER)+1,baseline:Number(order.LAST_BASELINE)+1,student,lat:location.LATITUDE,lng:location.LONGITUDE,area:location.ADDRESS??''});
+    }
+    await replan(id);
+  }
+  return {status:'cancelled',plansUpdated:restore.length};
+}
+
 const requestRow = r => ({ id:String(r.REQUEST_ID),childId:String(r.STUDENT_ID),child:r.CHILD_NAME, parent:r.PARENT_NAME,
   kind:r.KIND, message:r.MESSAGE, address:r.ADDRESS,lat:r.LATITUDE,lng:r.LONGITUDE,status:r.STATUS,
   note:r.ADMIN_NOTE,created:local(r.CREATED),reviewed:local(r.REVIEWED) });
@@ -164,11 +225,11 @@ export async function markApproaching(db,tripId,location) {
   if (meters + location.accuracy <= 750) await db.execute('UPDATE TRIP_STOPS SET APPROACHED_AT=COALESCE(APPROACHED_AT,LOCALTIMESTAMP) WHERE TRIP_ID=:id AND STUDENT_ID=:student',{id:tripId,student:next.STUDENT_ID});
 }
 
-export async function parentTripDetails(db,child,tripRow,trip,now=Date.now()) {
+export async function parentTripDetails(db,child,tripRow,trip,now=Date.now(),actorId=null) {
   const day=tripRow?.DAY ?? parentToday();
-  const absenceRows=await db.rows(`SELECT TO_CHAR(ABSENCE_DATE, 'YYYY-MM-DD') AS DAY,CAST(REPORTED_AT AS TEXT) AS REPORTED FROM PARENT_ABSENCES
+  const absenceRows=await db.rows(`SELECT TO_CHAR(ABSENCE_DATE, 'YYYY-MM-DD') AS DAY,CAST(REPORTED_AT AS TEXT) AS REPORTED,REPORTED_BY FROM PARENT_ABSENCES
     WHERE STUDENT_ID=:student AND ABSENCE_DATE >= TO_DATE(:today, 'YYYY-MM-DD') ORDER BY ABSENCE_DATE FETCH FIRST 31 ROWS ONLY`,{student:Number(child.id),today:parentToday()});
-  const absences=absenceRows.map(r=>({date:r.DAY,reported:r.REPORTED}));
+  const absences=absenceRows.map(r=>({date:r.DAY,reported:r.REPORTED,canCancel:r.DAY>parentToday()&&actorId!=null&&Number(r.REPORTED_BY)===Number(actorId)}));
   const own=tripRow?await first(db,`SELECT STATUS,ETA_OFFSET_SECONDS,CAST(ACTUAL_TIME AS TEXT) AS PICKUP,CAST(APPROACHED_AT AS TEXT) AS APPROACHED,LATITUDE,LONGITUDE,ADDRESS FROM TRIP_STOPS
     WHERE TRIP_ID=:id AND STUDENT_ID=:student`,{id:tripRow.TRIP_ID,student:Number(child.id)}):null;
   let tracking='unavailable',location=null,eta=null,stopsBefore=null,calculatedAge=null;

@@ -7,7 +7,7 @@ import { ammanDay, dashboard, planInputs, savePlan, startDriverRun, updateTrip, 
 import { buildRoute as calculateRoute, checkOrderedRouteTraffic as probeTraffic, refreshNavigationLeg } from './routing.js';
 import { createRoutingBudget, RoutingBudgetError } from './routingBudget.js';
 import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
-import { reportAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
+import { reportAbsence, cancelAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
 import { persistentSessionStore, sessionLifetime } from './sessionStore.js';
 import { createTrafficMonitor } from './trafficMonitor.js';
 import { recordAudit, tryAudit, auditSnapshot, auditChanges, listAudit } from './auditLogs.js';
@@ -206,6 +206,26 @@ export function createApp(db, config) {
       });
       if(report.status!=='already_reported')await recordAudit(tx,req.actor,{category:'Parent requests',action:'ABSENCE_REPORTED',target:'Student',id:identifier(req.body.childId),details:{date:req.body.date??ammanDay(),routeUpdated:report.status==='route_updated'}});
       return report;
+    });
+    res.json(result);
+  });
+  api.delete('/parent/absence',parent,async(req,res)=>{
+    const result=await db.run(async tx=>{
+      // Restore the planned roster with a fixed-order road refresh, not a new
+      // paid matrix. If Google is unavailable, keep clearly labelled estimates;
+      // the next driver start will optimize as usual with live traffic.
+      const restored=await cancelAbsence(tx,req.actor,req.body,async id=>{
+        const ordered=async(origin,school,stops,key,type,options)=>{
+          try{return await buildRoute(origin,school,stops,key,type,{...options,mode:'ordered'});}
+          catch(error){
+            console.error('Absence cancellation road refresh:',error.name);
+            return buildRoute(origin,school,stops,null,type,{...options,mode:'ordered'});
+          }
+        };
+        await regenerateRemainingRoute(tx,id,ordered,config.googleKey,null,undefined,'ADMIN',true);
+      });
+      if(restored.status==='cancelled')await recordAudit(tx,req.actor,{category:'Parent requests',action:'ABSENCE_CANCELLED',target:'Student',id:identifier(req.body.childId),details:{date:req.body.date,plansUpdated:restored.plansUpdated}});
+      return restored;
     });
     res.json(result);
   });

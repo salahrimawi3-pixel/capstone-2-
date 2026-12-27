@@ -596,7 +596,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       {fullscreen && navigation && <div className="navigation-fullscreen-actions">
         <span>Next stop: {nextTarget?.name ?? nextTarget?.n ?? 'School'}<small>Confirm only when safely parked.</small></span>
         <button type="button" className="btn pri" disabled={busy || !nextTarget} onClick={onConfirmStop}>
-          {busy ? 'Updating…' : targetId == null ? 'Finish at school' : route.tripType==='AFTERNOON'?'Confirm drop-off':'Confirm pickup'}
+          {busy ? 'Updating…' : targetId == null ? 'Finish at school' : route.tripType==='AFTERNOON'?(route.remainingOrder?.length===1?'Confirm final drop-off':'Confirm drop-off'):'Confirm pickup'}
         </button>
       </div>}
       {status === 'ready' && encodedPolyline && hasTraffic && (!navigation || shape) && (
