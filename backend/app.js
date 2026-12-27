@@ -4,7 +4,8 @@ import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { addBus, updateBus, removeBus, saveSchool, removeSchool, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
 import { ammanDay, dashboard, planInputs, savePlan, startDriverRun, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip, regenerateRemainingRoute, validDriverLocation } from './trips.js';
-import { buildRoute, checkOrderedRouteTraffic, refreshNavigationLeg } from './routing.js';
+import { buildRoute as calculateRoute, checkOrderedRouteTraffic as probeTraffic, refreshNavigationLeg } from './routing.js';
+import { createRoutingBudget, RoutingBudgetError } from './routingBudget.js';
 import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytics.js';
 import { reportAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
 import { persistentSessionStore, sessionLifetime } from './sessionStore.js';
@@ -17,6 +18,11 @@ export function createApp(db, config) {
   const app = express();
   const plans = new Map();
   const trafficMonitor = createTrafficMonitor();
+  const budget = createRoutingBudget(db, config.matrixBudget);
+  // All paid production route entry points share the committed usage ledger.
+  const scoped = options => ({...options,reserve:(kind,units,initial)=>budget.reserve(options.usageKey,kind,units,initial)});
+  const buildRoute = (origin,school,stops,key,type,options={}) => calculateRoute(origin,school,stops,key,type,scoped(options));
+  const checkOrderedRouteTraffic = (origin,school,stops,key,type,options={}) => probeTraffic(origin,school,stops,key,type,scoped(options));
   const planLifetime = 20 * 60 * 1000;
   app.disable('x-powered-by');
   if (config.trustProxy) app.set('trust proxy', 1);
@@ -144,7 +150,7 @@ export function createApp(db, config) {
     }));
   }
   api.get('/admin/analytics', admin, async (req, res) => {
-    res.json(await db.run(tx => adminAnalytics(tx, req.actor, req.query)));
+    res.json(await db.run(tx => adminAnalytics(tx, req.actor, req.query,config.matrixBudget)));
   });
   api.get('/admin/fleet', admin, async (req, res) => {
     res.json(await db.run(tx => adminFleet(tx, req.actor)));
@@ -161,7 +167,7 @@ export function createApp(db, config) {
       const fix = row && {lat:row.LATITUDE,lng:row.LONGITUDE,accuracy:row.ACCURACY_M,timestamp:Number(row.FIX_MS)};
       // One existing route generation per accepted report, never on reads/polling.
       try { await regenerateRemainingRoute(tx,id,buildRoute,config.googleKey,validDriverLocation(fix)?fix:null,undefined,status==='PLANNED'?'ADMIN':'OFF_ROUTE',status==='PLANNED'); }
-      catch(error) { console.error('Absence replan:',error.message); expect(false,'Could not recalculate the route. Absence was not saved; please retry or contact the administrator.',502); }
+      catch(error) { if(error instanceof RoutingBudgetError)throw error; console.error('Absence replan:',error.message); expect(false,'Could not recalculate the route. Absence was not saved; please retry or contact the administrator.',502); }
     }));
     res.json(result);
   });
@@ -169,7 +175,7 @@ export function createApp(db, config) {
   api.patch('/admin/parent-inbox/:id', admin, async (req,res)=>res.json(await db.run(async tx=>{
     await reviewParentRequest(tx,req.actor,identifier(req.params.id),req.body,async tripId=>{
       try { await regenerateRemainingRoute(tx,tripId,buildRoute,config.googleKey,null,undefined,'ADMIN',true); }
-      catch(error){console.error('Location change replan:',error.message);expect(false,'Could not recalculate an affected planned trip. No location change was saved; please retry.',502);}
+      catch(error){if(error instanceof RoutingBudgetError)throw error;console.error('Location change replan:',error.message);expect(false,'Could not recalculate an affected planned trip. No location change was saved; please retry.',502);}
     });
     return adminParentInbox(tx,req.actor);
   })));
@@ -185,18 +191,19 @@ export function createApp(db, config) {
 
   api.post('/routes/optimize', admin, async (req, res) => {
     const inputs = await db.run(tx => planInputs(tx, req.body));
+    const id = randomUUID(), usageKey='run:'+id;
     let route;
     try {
-      route = await buildRoute(inputs.bus.school, inputs.bus.school, inputs.stops, config.googleKey, inputs.type);
+      route = await buildRoute(inputs.bus.school, inputs.bus.school, inputs.stops, config.googleKey, inputs.type,{usageKey,initial:true});
     } catch (error) {
+      if(error instanceof RoutingBudgetError)throw error;
       console.error('Routing:', error.message);
       expect(false, 'Routing service could not calculate the trip. Check the Google Routes configuration and try again.', 502);
     }
-    const id = randomUUID();
     for (const [key, entry] of plans) if (entry.expires <= Date.now()) plans.delete(key);
     // Traffic speed data is only needed for the immediate map display.
     const { trafficSnapshot, nextLeg, ...planRoute } = route;
-    plans.set(req.sessionID, { ...inputs, route: planRoute, id, expires: Date.now() + planLifetime });
+    plans.set(req.sessionID, { ...inputs, route: planRoute, id, usageKey, expires: Date.now() + planLifetime });
     res.json({ ...planRoute, trafficSnapshot, id });
   });
   api.post('/trips', admin, adminUpdate(async (tx, req) => {
@@ -236,7 +243,7 @@ export function createApp(db, config) {
     if (permit.status !== 'reserved') return res.json({ status: permit.status, count: permit.count });
     // Reservation is already committed. Failures still count toward the budget.
     let leg;
-    try { leg = await refreshNavigationLeg(permit.origin, permit.target, config.googleKey); }
+    try { leg = await refreshNavigationLeg(permit.origin, permit.target, config.googleKey, scoped({usageKey:permit.usageKey})); }
     catch { return res.json({ status: 'unavailable', count: permit.count }); }
     const current = await db.run(tx => navigationReservationCurrent(tx, req.actor, permit));
     res.json(current ? { status: 'rerouted', count: permit.count, leg } : { status: 'route_changed', count: permit.count });

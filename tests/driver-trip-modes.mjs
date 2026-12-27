@@ -16,8 +16,9 @@ CREATE TABLE STUDENT_LOCATIONS (LOCATION_ID INTEGER PRIMARY KEY, STUDENT_ID INTE
 CREATE TABLE STUDENT_GUARDIANS (STUDENT_ID INTEGER, USER_ID INTEGER, PRIMARY KEY(STUDENT_ID, USER_ID));
 CREATE TABLE TRIPS (TRIP_ID INTEGER PRIMARY KEY, BUS_ID INTEGER, DRIVER_ID INTEGER, SCHOOL_ID INTEGER, TRIP_TYPE TEXT, TRIP_DATE TEXT,
   BASELINE_DISTANCE_M INTEGER, BASELINE_DURATION_S INTEGER, CURRENT_ROUTE_VERSION INTEGER, STATUS TEXT DEFAULT 'PLANNED', STARTED_AT TEXT, FINISHED_AT TEXT,
-  TRAFFIC_CHECK_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_CHECK_MS INTEGER DEFAULT 0, TRAFFIC_REROUTE_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_REROUTE_MS INTEGER DEFAULT 0, NAVIGATION_REROUTE_COUNT INTEGER DEFAULT 0, NAVIGATION_LAST_REROUTE_MS INTEGER DEFAULT 0);
+  TRAFFIC_CHECK_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_CHECK_MS INTEGER DEFAULT 0, TRAFFIC_REROUTE_COUNT INTEGER DEFAULT 0, TRAFFIC_LAST_REROUTE_MS INTEGER DEFAULT 0, NAVIGATION_REROUTE_COUNT INTEGER DEFAULT 0, NAVIGATION_LAST_REROUTE_MS INTEGER DEFAULT 0, ROUTING_USAGE_KEY TEXT);
 CREATE UNIQUE INDEX uq_trips_open_bus_day_type ON TRIPS(BUS_ID,TRIP_DATE,TRIP_TYPE) WHERE STATUS IN ('PLANNED','IN_PROGRESS');
+CREATE TABLE ROUTING_USAGE (SCOPE TEXT PRIMARY KEY, MATRIX_LIMIT INTEGER, MATRIX_ELEMENTS INTEGER DEFAULT 0, ROUTE_PRO INTEGER DEFAULT 0, ROUTE_ENTERPRISE INTEGER DEFAULT 0);
 CREATE TABLE TRIP_STOPS (TRIP_ID INTEGER, STOP_ORDER INTEGER, BASELINE_ORDER INTEGER, STUDENT_ID INTEGER, LATITUDE REAL, LONGITUDE REAL, ADDRESS TEXT,
   ETA_OFFSET_SECONDS INTEGER, APPROACHED_AT TEXT, STATUS TEXT DEFAULT 'PENDING', ACTUAL_TIME TEXT, PRIMARY KEY (TRIP_ID, STOP_ORDER));
 CREATE TABLE BUS_ROUTES (ROUTE_ID INTEGER PRIMARY KEY, TRIP_ID INTEGER, VERSION INTEGER, REASON TEXT, TOTAL_DISTANCE_M INTEGER, TOTAL_DURATION_S INTEGER,
@@ -53,9 +54,9 @@ const admin={id:99,role:'admin'}, driver={id:1,role:'driver'}, parent={id:2,role
 const day=ammanDay();
 const loc=(lat=31.95123,lng=35.90234)=>({lat,lng,accuracy:12,timestamp:Date.now()});
 const calls=[];
-const builder=async(origin,school,stops,key,type)=>{
-  calls.push({origin,school,ids:stops.map(s=>s.id),key,type});
-  return buildRoute(origin,school,stops,null,type);
+const builder=async(origin,school,stops,key,type,options)=>{
+  calls.push({origin,school,ids:stops.map(s=>s.id),key,type,options});
+  return buildRoute(origin,school,stops,null,type,options);
 };
 const transaction=async work=>{
   sqlite.exec('BEGIN');
@@ -86,6 +87,7 @@ await assert.rejects(startDriverRun(db,driver,{tripType:'MORNING',studentIds:['1
 assert.equal(calls.length,0);
 const firstPickup=await start('MORNING');
 assert.equal(calls.length,1,'one optimization per start');
+assert.equal(calls[0].options.initial,true);assert.match(calls[0].options.usageKey,/^run:/);
 assert.equal(calls[0].key,'test');assert.equal(calls[0].type,'MORNING');
 assert.deepEqual(calls[0].origin,{lat:31.95123,lng:35.90234});
 let view=await trip(firstPickup.id);
@@ -117,6 +119,7 @@ assert.deepEqual((await trip(pm.id)).pickedUpIds,[],'Failed GPS validation rolls
 assert.equal(calls.length,count);
 const current=loc(31.953,35.904);
 await update(pm.id,'dropoff',{studentId:target,location:current});
+assert.equal(calls.at(-1).options.mode,'ordered');
 assert.deepEqual(calls.at(-1).origin,{lat:current.lat,lng:current.lng});
 const before=calls.length;
 await update(pm.id,'dropoff',{studentId:target,location:null});

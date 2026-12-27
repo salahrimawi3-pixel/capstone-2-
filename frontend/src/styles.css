@@ -1087,3 +1087,15 @@ dialog .row.modal-actions {margin-top:22px}
 .home-map-marker {background:#2563eb;color:#fff;border:2px solid #fff;border-radius:50% 50% 50% 8px;transform:rotate(-45deg);width:36px;height:36px;display:grid;place-items:center;box-shadow:0 2px 5px #0004}
 .home-map-marker svg {transform:rotate(45deg)}
 @media(max-width:420px){.driver-mode-grid{grid-template-columns:1fr}.driver-mode{padding:13px}.driver-run-students{grid-template-columns:1fr}}
+
+/* Driver roster is shown in actual remaining route order, separate from the map. */
+.driver-remaining {margin:18px 0 14px;padding-top:16px;border-top:1px solid var(--bd)}
+.driver-remaining h3 {margin:0;font-size:17px}
+.driver-remaining-list {list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.driver-remaining-list li {display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--bd);border-radius:8px;min-width:0}
+.driver-remaining-list li[aria-current] {background:#edf6fa;border-color:#a5cbdc}
+.driver-remaining-list strong {font-size:14px;overflow-wrap:anywhere;min-width:0}
+.driver-remaining-number {display:grid;place-items:center;flex:0 0 25px;height:25px;border-radius:6px;background:#edf1f4;color:#345063;font-size:12px;font-weight:700}
+.driver-remaining-list li[aria-current] .driver-remaining-number {background:#155a77;color:white}
+.driver-remaining-next {margin-left:auto;color:#155a77;font-size:11px;font-weight:600;text-align:right}
+@media(max-width:600px){.driver-remaining-list{grid-template-columns:1fr}}

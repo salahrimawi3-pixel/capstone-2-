@@ -139,7 +139,7 @@ function App() {
     const updated = await api.dashboard(session.role, childId, tripId);
     if(sessionRef.current===session)setData(previous => session.role === 'driver' ? retainNavigationSnapshot(previous, updated) : updated);
   },[session]);
-  const onSaved=useCallback(updated=>{if(sessionRef.current===session)setData(updated);},[session]);
+  const onSaved=useCallback(updated=>{if(sessionRef.current===session)setData(previous=>session?.role==='driver'?retainNavigationSnapshot(previous,updated):updated);},[session]);
   const props = { data, onSaved, notify, refresh, account:session };
   return (
     <>

@@ -86,13 +86,17 @@ export async function connectPostgres(env) {
   }
   const ssl = { rejectUnauthorized: true };
   if (env.DB_SSL_CA?.trim()) ssl.ca = env.DB_SSL_CA.replace(/\\n/g, '\n');
-  const pool = new pg.Pool({
+  const poolOptions = {
     connectionString: url.toString(),
     ssl,
     max: 6,
     connectionTimeoutMillis: 15000,
     idleTimeoutMillis: 30000,
-  });
+  };
+  const pool = new pg.Pool(poolOptions);
+  const usagePool = new pg.Pool({ ...poolOptions, max: 2 });
   pool.on('error', error => console.error('Idle PostgreSQL connection error:', error.code || error.message));
-  return databaseFromPool(pool);
+  usagePool.on('error', error => console.error('Idle routing-usage connection error:', error.code || error.message));
+  const main = databaseFromPool(pool), usage = databaseFromPool(usagePool);
+  return { ...main, runUsage: usage.run, close: async () => { await Promise.all([main.close(), usage.close()]); } };
 }

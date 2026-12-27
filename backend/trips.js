@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { buses, drivers, expect, first, identifier, parents, schools, students } from './records.js';
 import { absencesForDay, archiveParentHistory, parentTripDetails } from './parentServices.js';
 import { evaluateTraffic, MAX_AUTOMATIC_CHECKS } from './trafficMonitor.js';
+import { RoutingBudgetError } from './routingBudget.js';
 
 export function tripType(value = 'MORNING') {
   expect(['MORNING','AFTERNOON'].includes(value), 'Choose morning or afternoon.');
@@ -10,7 +11,8 @@ export function tripType(value = 'MORNING') {
 const status = { PLANNED: 'idle', IN_PROGRESS: 'active', COMPLETED: 'done' };
 const minutes = seconds => (seconds ?? 0) / 60;
 const km = meters => (meters ?? 0) / 1000;
-const storedAlgorithm = route => route.optimization?.method === 'exact' ? 'EXACT_SEARCH' : 'TWO_OPT';
+const storedAlgorithm = route => route.optimization?.method === 'fixed' ? 'FIXED_ORDER' : route.optimization?.method === 'exact' ? 'EXACT_SEARCH' : 'TWO_OPT';
+const usageKeyFor = row => row.ROUTING_USAGE_KEY || 'trip:' + row.TRIP_ID;
 const validPoint = point => Number.isFinite(point?.lat) && Number.isFinite(point?.lng) &&
   point.lat >= 29 && point.lat <= 33.5 && point.lng >= 34.8 && point.lng <= 39.4;
 const startLabels = {
@@ -231,10 +233,11 @@ export async function startDriverRun(db,actor,body,buildRoute,googleKey) {
   if(type==='MORNING')expect(freshPreciseLocation(body.location),
     'Allow accurate location access and retry while safely parked to start pickup.',409);
   const origin=type==='AFTERNOON'?bus.school:{lat:body.location.lat,lng:body.location.lng};
+  const planId=randomUUID(), usageKey='run:'+planId;
   let route;
-  try{route=await buildRoute(origin,bus.school,roster.stops,googleKey,type);}
-  catch(error){console.error('Driver route start:',error.message);expect(false,'Routing service could not calculate the trip. Please retry.',502);}
-  const id=await savePlan(db,{bus,day,type,route,id:randomUUID(),origin,startSource:type==='AFTERNOON'?'school':'gps'});
+  try{route=await buildRoute(origin,bus.school,roster.stops,googleKey,type,{usageKey,initial:true});}
+  catch(error){if(error instanceof RoutingBudgetError)throw error;console.error('Driver route start:',error.message);expect(false,'Routing service could not calculate the trip. Please retry.',502);}
+  const id=await savePlan(db,{bus,day,type,route,id:planId,usageKey,origin,startSource:type==='AFTERNOON'?'school':'gps'});
   await db.execute("UPDATE TRIPS SET STATUS='IN_PROGRESS', STARTED_AT=LOCALTIMESTAMP WHERE TRIP_ID=:id",{id});
   return {id,freshRoute:{tripId:id,version:Number((await first(db,'SELECT CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID=:id',{id})).CURRENT_ROUTE_VERSION),
     encodedPolyline:route.encodedPolyline,trafficSnapshot:route.trafficSnapshot,nextLeg:route.nextLeg}};
@@ -288,12 +291,12 @@ export async function savePlan(db, plan) {
   const version = (existing?.CURRENT_ROUTE_VERSION ?? 0) + 1;
   const baseline = { baselineM: Math.round(route.manual.km * 1000), baselineS: Math.round(route.manual.minutes * 60), version };
   const trip = existing?.TRIP_ID ?? await db.insert(`INSERT INTO TRIPS
-    (BUS_ID, DRIVER_ID, SCHOOL_ID, TRIP_TYPE, TRIP_DATE, BASELINE_DISTANCE_M, BASELINE_DURATION_S, CURRENT_ROUTE_VERSION)
-    VALUES (:id, :driver, :school, :type, TO_DATE(:day, 'YYYY-MM-DD'), :baselineM, :baselineS, :version)`,
-  { id, driver: bus.driverId, school: bus.schoolId, day, type, ...baseline }, 'TRIP_ID');
+    (BUS_ID, DRIVER_ID, SCHOOL_ID, TRIP_TYPE, TRIP_DATE, BASELINE_DISTANCE_M, BASELINE_DURATION_S, CURRENT_ROUTE_VERSION, ROUTING_USAGE_KEY)
+    VALUES (:id, :driver, :school, :type, TO_DATE(:day, 'YYYY-MM-DD'), :baselineM, :baselineS, :version, :usage)`,
+  { id, driver: bus.driverId, school: bus.schoolId, day, type, usage:plan.usageKey??null, ...baseline }, 'TRIP_ID');
   if (existing) {
     await db.execute(`UPDATE TRIPS SET BASELINE_DISTANCE_M = :baselineM, BASELINE_DURATION_S = :baselineS,
-      CURRENT_ROUTE_VERSION = :version, DRIVER_ID = :driver, SCHOOL_ID = :school, STATUS = 'PLANNED' WHERE TRIP_ID = :trip`, { ...baseline, driver: bus.driverId, school: bus.schoolId, trip });
+      CURRENT_ROUTE_VERSION = :version, DRIVER_ID = :driver, SCHOOL_ID = :school, ROUTING_USAGE_KEY=:usage, STATUS = 'PLANNED' WHERE TRIP_ID = :trip`, { ...baseline, driver: bus.driverId, school: bus.schoolId, usage:plan.usageKey??null, trip });
     await db.execute("UPDATE BUS_ROUTES SET STATUS = 'REPLACED' WHERE TRIP_ID = :trip AND STATUS = 'ACTIVE'", { trip });
     await db.execute('DELETE FROM TRIP_STOPS WHERE TRIP_ID = :trip', { trip });
   }
@@ -319,8 +322,8 @@ export async function savePlan(db, plan) {
   return trip;
 }
 
-export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, location, pickedStudentId, reason = 'OFF_ROUTE', fullPlan = false, initialSchoolDeparture = false) {
-  const trip = await first(db, `SELECT STATUS, BUS_ID, TRIP_TYPE, CURRENT_ROUTE_VERSION FROM TRIPS WHERE TRIP_ID = :id FOR UPDATE`, { id: tripId });
+export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey, location, pickedStudentId, reason = 'OFF_ROUTE', fullPlan = false, initialSchoolDeparture = false, forceOptimize = false) {
+  const trip = await first(db, `SELECT TRIP_ID, STATUS, BUS_ID, TRIP_TYPE, CURRENT_ROUTE_VERSION, ROUTING_USAGE_KEY FROM TRIPS WHERE TRIP_ID = :id FOR UPDATE`, { id: tripId });
   if(fullPlan)expect(trip.STATUS==='PLANNED','Only planned routes can be recalculated for a location change.',409);
   const bus = (await buses(db, trip.BUS_ID))[0];
   expect(bus?.school, 'The bus school location is missing.', 409);
@@ -330,7 +333,9 @@ export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey
       COALESCE(l.ADDRESS, ts.ADDRESS) AS ADDRESS
     FROM TRIP_STOPS ts JOIN STUDENTS s ON s.STUDENT_ID = ts.STUDENT_ID
     LEFT JOIN STUDENT_LOCATIONS l ON l.STUDENT_ID = ts.STUDENT_ID AND l.IS_DEFAULT = 1
-    WHERE ts.TRIP_ID = :id AND ts.STATUS = 'PENDING' ORDER BY ${fullPlan?'COALESCE(ts.BASELINE_ORDER,ts.STOP_ORDER)':'ts.STOP_ORDER'}`, { id: tripId });
+    LEFT JOIN BUS_ROUTES r ON r.TRIP_ID=ts.TRIP_ID AND r.VERSION=:version
+    LEFT JOIN BUS_ROUTE_STOPS rs ON rs.ROUTE_ID=r.ROUTE_ID AND rs.STUDENT_ID=ts.STUDENT_ID
+    WHERE ts.TRIP_ID = :id AND ts.STATUS = 'PENDING' ORDER BY ${fullPlan?'COALESCE(ts.BASELINE_ORDER,ts.STOP_ORDER)':'rs.STOP_POSITION NULLS LAST, ts.STOP_ORDER'}`, { id: tripId, version:trip.CURRENT_ROUTE_VERSION });
   const stops = remaining.map(row => ({ id: String(row.STUDENT_ID), name: row.NAME, lat: Number(row.LATITUDE),
     lng: Number(row.LONGITUDE), area: row.ADDRESS ?? '' }));
   expect(stops.every(stop => Number.isFinite(stop.lat) && Number.isFinite(stop.lng) &&
@@ -341,7 +346,8 @@ export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey
       ? (!stops.length ? {point:bus.school,source:'school'} : await actualDropoffOrigin(db,tripId,location))
       : await routeStart(db, tripId, bus.school, location, pickedStudentId);
   const atSchool = !stops.length && (trip.TRIP_TYPE === 'AFTERNOON' || ( Math.abs(start.lat-bus.school.lat)<0.000001 && Math.abs(start.lng-bus.school.lng)<0.000001));
-  const route = atSchool ? {order:[],manual:{order:[],km:0,minutes:0},optimized:{km:0,minutes:0,arrivalMinutes:[]},matrixSource:'No remaining stops',optimization:{method:'exact'}} : await buildRoute(start, bus.school, stops, googleKey, trip.TRIP_TYPE);
+  const shouldOptimize = fullPlan || forceOptimize || (reason==='TRAFFIC_DELAY' && stops.length>1);
+  const route = atSchool ? {order:[],manual:{order:[],km:0,minutes:0},optimized:{km:0,minutes:0,arrivalMinutes:[]},matrixSource:'No remaining stops',optimization:{method:'fixed'}} : await buildRoute(start, bus.school, stops, googleKey, trip.TRIP_TYPE,{usageKey:usageKeyFor(trip),mode:shouldOptimize?'optimize':'ordered',initial:forceOptimize && !trip.ROUTING_USAGE_KEY});
   if(fullPlan){
     // Save a new comparable full-trip manual/optimized pair. Prior versions
     // remain accessible, but analytics uses the latest approved full plan.
@@ -410,7 +416,7 @@ export async function monitorTripTraffic(db, actor, body, { monitor, checkRoute,
   const usage = { checks: permit.run.checks, maxChecks: MAX_AUTOMATIC_CHECKS };
   let probe;
   try {
-    probe = await checkRoute(origin, bus.school, trip.route.remainingOrder, googleKey, row.TRIP_TYPE);
+    probe = await checkRoute(origin, bus.school, trip.route.remainingOrder, googleKey, row.TRIP_TYPE,{usageKey:usageKeyFor(row)});
   } catch {
     return { monitor: { status: 'unavailable', ...usage } };
   }
@@ -432,15 +438,24 @@ export async function monitorTripTraffic(db, actor, body, { monitor, checkRoute,
   };
   try {
     const freshRoute = await regenerateRemainingRoute(db, id, checkedBuilder, googleKey, body.location, undefined, 'TRAFFIC_DELAY');
-    return { monitor: { ...info, status: 'rerouted' }, freshRoute, refresh: true };
+    return { monitor: { ...info, status: trip.route.remainingOrder.length>1?'rerouted':'route_refreshed' }, freshRoute, refresh: true };
   } catch (error) {
     if (!buildError) throw error; // Database errors must roll back, not partially save a route.
+    if (error instanceof RoutingBudgetError) {
+      // No matrix was sent. Keep the optimized sequence and permit a single
+      // ordered road refresh despite the exhausted matrix allowance.
+      try {
+        buildError=false;
+        const freshRoute=await regenerateRemainingRoute(db,id,checkedBuilder,googleKey,body.location,undefined,'OFF_ROUTE');
+        return {monitor:{...info,status:'matrix_budget'},freshRoute,refresh:true};
+      } catch (fallbackError) { if (!buildError) throw fallbackError; return {monitor:{...info,status:'matrix_budget_retained'}}; }
+    }
     return { monitor: { ...info, status: 'reroute_failed' } };
   }
 }
 
-export const MAX_NAVIGATION_REROUTES = 3;
-export const NAVIGATION_REROUTE_COOLDOWN_MS = 120_000;
+export const MAX_NAVIGATION_REROUTES = 20;
+export const NAVIGATION_REROUTE_COOLDOWN_MS = 20_000;
 
 // Reserve in a committed transaction before any paid request. A network failure,
 // browser reload, or server restart cannot refund or reset the reservation.
@@ -454,7 +469,7 @@ export async function reserveNavigationReroute(db, actor, body, googleKey, now =
   if (Number(body.version) !== Number(row.CURRENT_ROUTE_VERSION)) return { status: 'route_changed' };
   if (!googleKey) return { status: 'not_configured' };
   const location = body.location;
-  if (!validDriverLocation(location, now) || location.accuracy > 25 || now - location.timestamp > 20000) {
+  if (!validDriverLocation(location, now) || location.accuracy > 45 || now - location.timestamp > 20000) {
     return { status: 'gps_unavailable' };
   }
   const count = Number(row.NAVIGATION_REROUTE_COUNT);
@@ -473,7 +488,7 @@ export async function reserveNavigationReroute(db, actor, body, googleKey, now =
   await db.execute('UPDATE TRIPS SET NAVIGATION_REROUTE_COUNT = :count, NAVIGATION_LAST_REROUTE_MS = :last WHERE TRIP_ID = :id',
     { count: count + 1, last: now, id });
   return { status: 'reserved', count: count + 1, target, origin: { lat: location.lat, lng: location.lng },
-    version: Number(row.CURRENT_ROUTE_VERSION), id };
+    version: Number(row.CURRENT_ROUTE_VERSION), id, usageKey:usageKeyFor(row) };
 }
 
 export async function navigationReservationCurrent(db, actor, reservation) {
@@ -506,7 +521,7 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
       TRAFFIC_CHECK_COUNT = 0, TRAFFIC_LAST_CHECK_MS = 0, TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0,
       NAVIGATION_REROUTE_COUNT = 0, NAVIGATION_LAST_REROUTE_MS = 0
       WHERE TRIP_ID = :id`, { id });
-    return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location, undefined, 'OFF_ROUTE', false, row.TRIP_TYPE==='AFTERNOON');
+    return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location, undefined, 'OFF_ROUTE', false, row.TRIP_TYPE==='AFTERNOON', true);
   } else if (action === 'pickup' || action === 'dropoff') {
     const afternoon = row.TRIP_TYPE==='AFTERNOON';
     expect(action === (afternoon?'dropoff':'pickup'),'This stop action is not valid for this trip type.',409);

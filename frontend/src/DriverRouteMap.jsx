@@ -6,7 +6,7 @@ import { routeTrafficSegments, trafficColors } from './trafficPolyline.js';
 import { isFreshLocation, nextRoadLeg } from './liveNavigation.js';
 import { buildNavigationShape, decodeRoadPolyline, matchNavigationProgress, remainingLegEstimate, remainingRoadPaths } from './navigationProgress.js';
 
-import { deviationEvidence, motionHeading, nextInstruction, gpsDistance } from './navigationAssist.js';
+import { deviationEvidence, motionHeading, nextInstruction, gpsDistance, MAX_NAVIGATION_REROUTES, NAVIGATION_REROUTE_COOLDOWN_MS, NAVIGATION_GPS_ACCURACY_M } from './navigationAssist.js';
 
 const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim();
 const mapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID';
@@ -130,7 +130,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
   const [override, setOverride] = useState(null);
   const [rerouteStatus, setRerouteStatus] = useState(null);
   const evidenceRef = useRef(null);
-  const rerouteGuard = useRef({ tripId, last: 0, count: 0, pending: false, blocked: false });
+  const rerouteGuard = useRef({ tripId, last: 0, count: 0, pending: false, blocked: false, recoveryKey:null, recoveryAttempts:0 });
   const mapRef = useRef(null);
   const liveMarkerRef = useRef(null);
   const goodFixRef = useRef(null);
@@ -191,9 +191,10 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
   }, [navigation, liveLocation, liveStatus]);
 
   useEffect(() => {
-    rerouteGuard.current = { tripId, last: 0, count: 0, pending: false, blocked: false };
+    rerouteGuard.current = { tripId, last: 0, count: 0, pending: false, blocked: false, recoveryKey:null, recoveryAttempts:0 };
     setRerouteStatus(null);
   }, [tripId]);
+  useEffect(() => { setRerouteStatus(null); }, [baseKey]);
   useEffect(() => {
     if (status === 'failed' && fullscreen) exitFullscreen();
   }, [status, fullscreen]);
@@ -207,29 +208,34 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       setHeading(null);
       setOverride(null);
       setRerouteStatus(null);
-      rerouteGuard.current = { tripId, last: 0, count: 0, pending: false, blocked: false };
+      rerouteGuard.current = { tripId, last: 0, count: 0, pending: false, blocked: false, recoveryKey:null, recoveryAttempts:0 };
     }
     evidenceRef.current = null;
   }, [navigation, tripId, navigationKey]);
 
   useEffect(() => {
-    if (!navigation || !onNavigationReroute || !shape || !nextTarget || status !== 'ready' ||
+    if (!navigation || !onNavigationReroute || !nextTarget || status !== 'ready' ||
         liveStatus !== 'active' || document.hidden || !isFreshLocation(liveLocation)) {
       evidenceRef.current = null;
       return;
     }
     const guard = rerouteGuard.current;
-    if (guard.tripId !== tripId || guard.pending || guard.blocked || guard.count >= 3) return;
-    evidenceRef.current = deviationEvidence(evidenceRef.current, shape, liveLocation);
-    if (!evidenceRef.current?.ready || busy || Date.now() - guard.last < 120000) return;
+    if (guard.tripId !== tripId || guard.pending || guard.blocked || guard.count >= MAX_NAVIGATION_REROUTES) return;
+    // After browser reload or a remote route change, the transient first-leg
+    // snapshot can be absent. Recover using the same limited, one-leg endpoint.
+    if (guard.recoveryKey!==baseKey) { guard.recoveryKey=baseKey; guard.recoveryAttempts=0; }
+    const missingLeg = !shape && guard.recoveryAttempts<2 && liveLocation.accuracy <= NAVIGATION_GPS_ACCURACY_M && Date.now()-liveLocation.timestamp<=20000;
+    evidenceRef.current = shape ? deviationEvidence(evidenceRef.current, shape, liveLocation) : null;
+    if ((!missingLeg && !evidenceRef.current?.ready) || busy || Date.now() - guard.last < NAVIGATION_REROUTE_COOLDOWN_MS) return;
     const key = baseKey;
     guard.pending = true;
+    if(missingLeg)guard.recoveryAttempts++;
     guard.last = Date.now();
     evidenceRef.current = null;
     setRerouteStatus({ status: 'checking', count: guard.count });
     Promise.resolve(onNavigationReroute(liveLocation, targetId)).then(result => {
       if (rerouteGuard.current !== guard) return;
-      if (!result) { guard.last = 0; setRerouteStatus(null); return; }
+      if (!result) { guard.last = 0; if(missingLeg && guard.recoveryKey===key)guard.recoveryAttempts--; setRerouteStatus(null); return; }
       if (Number.isInteger(result.count)) guard.count = result.count;
       if (['limit','not_configured','inactive'].includes(result.status)) guard.blocked = true;
       if (baseKeyRef.current !== key) return;
@@ -530,9 +536,9 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
     );
 
   const instruction = nextInstruction(leg, shape, progress, liveStatus);
-  const rerouteMessage = rerouteStatus?.count >= 3 && rerouteStatus.status !== 'checking' ?
-    'Automatic wrong-turn limit reached. Use manual regeneration if needed when parked.' : ({ checking: 'Checking a new road to the next stop…',
-    rerouted: 'New road found. Pickup order unchanged.',
+  const rerouteMessage = rerouteStatus?.count >= MAX_NAVIGATION_REROUTES && rerouteStatus.status !== 'checking' ?
+    'Automatic wrong-turn limit reached. Use manual regeneration if needed when parked.' : ({ checking: 'Recalculating route to the next stop…',
+    rerouted: 'New road found. Stop order unchanged.',
     limit: 'Automatic wrong-turn limit reached. Regenerate manually when parked.',
     cooldown: 'Waiting for reroute cooldown.',
     unavailable: 'New road unavailable. Use existing controls when parked.',
@@ -549,7 +555,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
           <div className="navigation-instruction-copy">
             <span>{instruction?.distanceMeters != null ? `In ${instruction.distanceMeters >= 1000 ? (instruction.distanceMeters / 1000).toFixed(1) + ' km' : Math.round(instruction.distanceMeters / 10) * 10 + ' m'} · Next maneuver` :
               `Heading to ${nextTarget?.name ?? nextTarget?.n ?? 'school'}`}</span>
-            <strong>{instruction?.instructions || (progress?.state === 'off-route' ? 'Off the planned road' : 'Waiting for reliable route guidance')}</strong>
+            <strong>{rerouteStatus?.status==='checking' ? 'Recalculating route…' : instruction?.instructions || (progress?.state === 'off-route' ? 'Off the planned road' : 'Waiting for reliable route guidance')}</strong>
             {instruction?.current && <small>{instruction.current}</small>}
           </div>
           {fullscreen ? <button ref={exitButton} type="button" className="navigation-expand" onClick={exitFullscreen}>Exit</button> :
@@ -585,7 +591,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
         </div>
       )}
       {navigation && rerouteMessage && <p className="navigation-reroute-status" role="status">{rerouteMessage}
-        {Number.isInteger(rerouteStatus?.count) && ` · ${rerouteStatus.count}/3 automatic requests`}</p>}
+        {Number.isInteger(rerouteStatus?.count) && ` · ${rerouteStatus.count}/${MAX_NAVIGATION_REROUTES} automatic requests`}</p>}
       {fullscreen && navigation && tripError && <p className="navigation-warning" role="alert">{tripError}</p>}
       {fullscreen && navigation && <div className="navigation-fullscreen-actions">
         <span>Next stop: {nextTarget?.name ?? nextTarget?.n ?? 'School'}<small>Confirm only when safely parked.</small></span>

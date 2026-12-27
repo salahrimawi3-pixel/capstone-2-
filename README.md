@@ -87,3 +87,50 @@ node tests/integration.mjs
 The integration test exercises the real frontend HTTP client and Node application with an in-memory SQL test adapter. It checks seeded sign-in, CRUD, trip assignment and versions, idempotent saves, role restrictions, pickups, and completion. It also tests Google matrix batching using mocked Google responses. Your live Oracle and Google connections are verified separately on your machine.
 
 The API uses an in-memory session store and a 20-minute route preview cache for local development. Saved trips and pickups live in Oracle and persist across Node restarts. Sessions and unsaved previews expire when the server restarts.
+
+### Routing usage protection and faster driver navigation
+
+Apply `database/12_routing_usage_postgres.sql` to Supabase **before** deploying
+the updated backend. The migration adds a private counter table, links the
+current planned/active run to its usage scope and allows a fixed-order
+algorithm label. It does not remove trips or student data.
+
+Optional Render environment variables (server side only):
+- `GOOGLE_MATRIX_EXTRA_ELEMENTS=100` — maximum additional matrix elements
+  after the initial optimization of a new run/plan. Set to 0 to disable all
+  additional matrix calls for that scope. A legacy active trip can use only
+  this extra allowance because its past consumption is unknown.
+- `GOOGLE_MATRIX_DAILY_LIMIT=1000` — hard shared daily matrix-element
+  reservation limit across this backend, including previews, repeated starts
+  and requests that fail after reservation. Day boundaries use Asia/Amman.
+  A new initial optimization requiring more than the remaining daily budget
+  is refused, not silently presented as optimized.
+
+These limits count reservations, including unsuccessful/partial API batches,
+not invoices. They survive restarts and rollbacks. Only an authorized server
+administrator can change environment settings. The daily limit does not cap
+Google activity outside this backend, nor map loads or single-route requests.
+Google Cloud Billing is the source for actual prices/credits; API usage
+estimates in Performance analytics assume global first-tier list prices
+($0.010 per matrix element or traffic-aware request, $0.015 for traffic
+colors); estimates exclude free allowances, credits and discounts.
+Discarded plans/failed starts count in the daily total but are not attached
+to a saved run. Trips from before this migration lack complete historical usage.
+
+Normal pickup/drop-off and manual road refresh now preserve the last
+optimized stop order and use one Compute Routes request (no matrix).
+A significant traffic delay can trigger a full reoptimization if the
+remaining allowance permits it; otherwise the road is refreshed in the same
+order without the matrix. Driver wrong-turn navigation uses the existing
+single-leg endpoint, with a 20-second cooldown and 20-attempt limit, plus
+adaptive GPS accuracy, sustained movement and separation checks. Browser
+reload/missing-leg recovery uses the same bounded endpoint (at most two
+automatic recovery attempts for each route version/target). Foreground
+GPS and Internet connectivity are still required; road testing is needed
+to validate actual detection latency and API consumption.
+
+For a 10-point morning plan (8 students + driver + school), the initial
+matrix uses 100 elements; a routine trip uses no further matrix elements.
+Previously it used 384 elements when every pickup reoptimized. Under
+default limits a run with 100 initial elements can reserve up to 200
+elements including congestion-triggered updates, subject to the daily cap.

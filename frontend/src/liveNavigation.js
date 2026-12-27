@@ -10,8 +10,12 @@ export function isFreshLocation(location, now = Date.now()) {
     now - location.timestamp <= maxLiveAgeMs);
 }
 
+export function remainingStudents(route, pickedUpIds) {
+  return (route.remainingOrder ?? route.order).filter(stop => !pickedUpIds.includes(stop.id));
+}
+
 export function nextPickup(route, pickedUpIds) {
-  return (route.remainingOrder ?? route.order).find(stop => !pickedUpIds.includes(stop.id));
+  return remainingStudents(route,pickedUpIds)[0];
 }
 
 export function nextRoadLeg(route, targetId) {

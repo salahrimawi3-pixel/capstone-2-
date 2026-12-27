@@ -3,7 +3,7 @@ import { api, isDemo } from './api.js';
 import { SCHOOL } from './data.js';
 import { DirectionsLink, DriverRouteMap } from './DriverRouteMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
-import { nextPickup, isFreshLocation } from './liveNavigation.js';
+import { nextPickup, isFreshLocation, remainingStudents as pendingStudents } from './liveNavigation.js';
 import { useFleetPublisher } from './useFleetPublisher.js';
 import { useLiveDriverLocation } from './useLiveDriverLocation.js';
 import { Button, Modal, Stop, km, mins } from './ui.jsx';
@@ -12,7 +12,10 @@ import { Icon } from './Brand.jsx';
 const statuses = { idle: 'Not started', active: 'In progress', done: 'Finished' };
 const checkIntervalMs = 120_000; // Matches the backend rate limit.
 const monitorMessages = {
-  checked: 'Current pickup order retained.',
+  checked: 'Current stop order retained.',
+  route_refreshed: 'Traffic delay detected. Road refreshed; stop order retained.',
+  matrix_budget: 'Matrix allowance reached. Road refreshed without changing stop order.',
+  matrix_budget_retained: 'Matrix allowance reached. Current route retained; navigation remains available.',
   rerouted: 'Route reoptimized automatically after a significant delay.',
   delay_detected: 'Delay detected. Automatic reroute is paused by the cooldown or GPS requirement.',
   reroute_failed: 'Delay detected, but route recalculation failed. Current route retained.',
@@ -188,6 +191,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const endsAtSchool = route.endsAtSchool !== false;
   const school = route.school ?? SCHOOL;
   const count = route.order.filter(({ id }) => pickedUpIds.includes(id)).length;
+  const remainingStudents = pendingStudents(route,pickedUpIds);
   const next = nextPickup(route, pickedUpIds);
   const nextIndex = route.order.findIndex(({ id }) => id === next?.id);
   const nextTarget = next ?? (endsAtSchool ? school : undefined);
@@ -228,7 +232,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           dropoff: 'Marked as dropped off',
           finish: 'Trip finished',
           reset: 'Trip reset. All students are waiting again.',
-          reroute: 'Route regenerated for the remaining students.',
+          reroute: 'Road refreshed. Stop order unchanged.',
         }[action],
       );
     } catch (failure) {
@@ -285,7 +289,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
               {next ? <Button variant="pri" className="full" disabled={busy} onClick={() => update(stopAction, next.id)}>Confirm {actionLabel} · {next.name}</Button>
                 : <Button variant="pri" className="full" disabled={busy} onClick={() => update('finish')}>Finish trip at school</Button>}
             </div>
-            <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Regenerate remaining route</button>
+            <button className="navigation-reroute-link" type="button" disabled={busy} onClick={() => update('reroute')}>Refresh remaining route</button>
             <p className="mu navigation-gps-status" role="status">
               {({
                 active: 'Live GPS · sharing with school and authorized parents.',
@@ -313,13 +317,22 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             <div className="big status">{statuses[status]}</div>
           </div>
         </div>
+        {status==='active' && <section className="driver-remaining" aria-label="Remaining students">
+          <div className="row"><h3>Remaining students</h3><span className="mu">{remainingStudents.length} left</span></div>
+          {remainingStudents.length ? <ol className="driver-remaining-list">
+            {remainingStudents.map((student,index)=><li key={student.id} aria-current={index===0?'step':undefined}>
+              <span className="driver-remaining-number">{index+1}</span><strong>{student.name}</strong>
+              {index===0&&<span className="driver-remaining-next">Next {actionLabel}</span>}
+            </li>)}
+          </ol> : <p className="mu">{afternoon?'All home drop-offs confirmed.':'All students picked up. Continue to school.'}</p>}
+        </section>}
         {!isDemo && navigating && (
           <div className="next-stop">
             <label className="check">
               <input type="checkbox" checked={monitorEnabled} disabled={busy} onChange={event => setMonitorEnabled(event.target.checked)} />
               Automatic traffic monitoring
             </label>
-            <details className="route-details"><summary>Monitoring details</summary><p>Checks traffic every two minutes while open. Major delays can trigger rerouting and additional Google API requests.</p></details>
+            <details className="route-details"><summary>Monitoring details</summary><p>Checks traffic every two minutes while open. Significant delays can reoptimize the remaining order within the matrix allowance.</p></details>
             <p className="mu" role="status">{trafficCheck ? monitorMessages[trafficCheck.status] || 'Traffic check complete.' : monitorEnabled ? 'Waiting for the next traffic check.' : 'Automatic monitoring is off.'}</p>
             {trafficCheck?.checkedAt && (
               <p className="mu map-legend">

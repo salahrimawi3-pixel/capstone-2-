@@ -1,5 +1,8 @@
 // Local-only GPS assistance. No map or routing calls here.
 const scale = 111195;
+export const NAVIGATION_REROUTE_COOLDOWN_MS = 20_000;
+export const MAX_NAVIGATION_REROUTES = 20;
+export const NAVIGATION_GPS_ACCURACY_M = 45;
 export const gpsDistance = (a, b) => Math.hypot((a.lat - b.lat) * scale,
   (a.lng - b.lng) * scale * Math.cos((a.lat + b.lat) * Math.PI / 360));
 const normalize = value => (value % 360 + 360) % 360;
@@ -31,12 +34,12 @@ export function roadGap(shape, fix) {
   return gap;
 }
 
-// Three fresh, accurate observations, at least 12 s apart overall, and
-// meaningful movement. Stationary GPS jitter cannot spend route requests.
+// Three fresh observations with sustained separation and movement. With
+// good GPS we can detect in ~5–8 s; weaker GPS needs more separation and time.
 export function deviationEvidence(previous, shape, fix, now = Date.now()) {
   if (!fix || !shape || !Number.isFinite(fix.timestamp) || now - fix.timestamp > 20000 ||
-      fix.timestamp > now + 15000 || !Number.isFinite(fix.accuracy) || fix.accuracy < 0 || fix.accuracy > 25 ||
-      roadGap(shape, fix) <= Math.max(45, fix.accuracy * 2 + 15)) return null;
+      fix.timestamp > now + 15000 || !Number.isFinite(fix.accuracy) || fix.accuracy < 0 || fix.accuracy > NAVIGATION_GPS_ACCURACY_M ||
+      roadGap(shape, fix) <= Math.max(25, fix.accuracy * 1.5 + 8)) return null;
   if (previous && fix.timestamp <= previous.last.timestamp) return previous;
   const duration = previous ? (fix.timestamp - previous.last.timestamp) / 1000 : 0;
   const moved = previous ? gpsDistance(previous.last, fix) : 0;
@@ -45,8 +48,8 @@ export function deviationEvidence(previous, shape, fix, now = Date.now()) {
   }
   const count = previous.count + 1;
   return { first: previous.first, last: fix, count,
-    ready: count >= 3 && fix.timestamp - previous.first.timestamp >= 12000 &&
-      gpsDistance(previous.first, fix) >= Math.max(25, previous.first.accuracy + fix.accuracy) };
+    ready: count >= 3 && fix.timestamp - previous.first.timestamp >= (Math.max(previous.first.accuracy,fix.accuracy)<=25?5000:9000) &&
+      gpsDistance(previous.first, fix) >= Math.max(20, previous.first.accuracy + fix.accuracy) };
 }
 
 // Step distances are returned by the same Google route request. Scale the

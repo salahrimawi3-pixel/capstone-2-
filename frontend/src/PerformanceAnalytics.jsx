@@ -196,6 +196,9 @@ export function PerformanceAnalytics({ data }) {
   const trips = (report?.trips ?? []).filter(t=>!type||t.type===type);
   const totals = summarizeAnalytics(trips);
   const has = totals.comparable > 0;
+  const tracked = trips.filter(row=>row.routingUsage);
+  const matrixElements = tracked.reduce((total,row)=>total+row.routingUsage.matrixElements,0);
+  const routingCost = tracked.reduce((total,row)=>total+row.routingUsage.estimatedUsd,0);
   return <div className="analytics-page">
     <div className="row"><h2>Performance analytics</h2></div>
     <FleetSection />
@@ -219,16 +222,24 @@ export function PerformanceAnalytics({ data }) {
           <p className="mu">Save an optimized trip to see estimated savings.</p>}
         <p className="mu">Estimated savings compare the original planned routes before pickups and reroutes.</p>
         <div className="analytics-summary"><span>Completed-trip student stops <strong>{totals.completedStops}/{totals.scheduledStops}</strong></span><details className="route-details"><summary>Routing activity</summary><p>{totals.trafficChecks} traffic checks · {totals.trafficReroutes} reoptimization attempts · {totals.navigationRequests} wrong-turn requests (including failed attempts)</p></details></div>
-        <h3 className="spaced">Trip performance</h3>
+        <h3 className="spaced">Routing API usage</h3>
+        <div className="grid g2">
+          <Stat label="Matrix elements (today)" value={report?.dailyMatrix?report.dailyMatrix.used.toLocaleString()+' / '+report.dailyMatrix.limit.toLocaleString():'—'} note="All matrix reservations including previews · Amman day"/>
+          <Stat label="Estimated Routes API cost" value={tracked.length?'$'+routingCost.toFixed(2):'—'} note={tracked.length+' tracked trips · '+matrixElements.toLocaleString()+' matrix elements'}/>
+        </div>
+        <p className="mu">Conservative estimate before free allowances, credits or discounts. Reservations include failed attempts; excludes map loads and discarded previews from trip totals. Google Cloud Billing is the actual bill.</p>
+                <h3 className="spaced">Trip performance</h3>
         <div className="sc">{trips.length ? <Table columns={[
           ['Trip', 'id'], ['Date', 'date'], ['Bus', 'bus'], ['Trip type','typeText'], ['Status', 'status'], ['Stops', 'stops'],
           ['Manual km', 'manualKm'], ['Optimized km', 'optimizedKm'], ['Manual min', 'manualMin'], ['Optimized min', 'optimizedMin'],
-          ['Saved min', 'saved'], ['Actual elapsed min', 'actual'], ['Algorithm', 'algorithm'], ['Source', 'source']
+          ['Saved min', 'saved'], ['Actual elapsed min', 'actual'], ['Matrix elements / allowance', 'matrixUsage'], ['Est. Routes cost', 'routingCost'], ['Algorithm', 'algorithm'], ['Source', 'source']
         ]} rows={trips.map(row => ({ ...row, typeText:row.type==='AFTERNOON'?'Afternoon':'Morning',manualKm: row.comparable ? fmt(row.manualMeters / 1000) : '—',
           optimizedKm: row.comparable ? fmt(row.optimizedMeters / 1000) : '—', manualMin: row.comparable ? fmt(row.manualSeconds / 60) : '—',
           optimizedMin: row.comparable ? fmt(row.optimizedSeconds / 60) : '—',
           saved: row.comparable ? fmt((row.manualSeconds - row.optimizedSeconds) / 60) : '—',
-          actual: row.actualSeconds == null ? '—' : fmt(row.actualSeconds / 60) }))} /> : <p className="mu">No trips in this period.</p>}</div>
+          actual: row.actualSeconds == null ? '—' : fmt(row.actualSeconds / 60),
+          matrixUsage: row.routingUsage?row.routingUsage.matrixElements+' / '+row.routingUsage.matrixLimit:'—',
+          routingCost:row.routingUsage?'$'+row.routingUsage.estimatedUsd.toFixed(2):'—' }))} /> : <p className="mu">No trips in this period.</p>}</div>
       </>}
     </section>
   </div>;

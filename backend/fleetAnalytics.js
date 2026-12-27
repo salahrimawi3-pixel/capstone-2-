@@ -1,3 +1,4 @@
+import { usageEstimate, matrixSettings } from './routingBudget.js';
 import { markApproaching } from './parentServices.js';
 import { expect, first, identifier } from './records.js';
 import { ammanDay, validDriverLocation } from './trips.js';
@@ -79,10 +80,10 @@ export function analyticsTrip(row) {
     optimizedMeters: comparable ? optimizedMeters : null, optimizedSeconds: comparable ? optimizedSeconds : null,
     actualSeconds: row.STATUS === 'COMPLETED' ? numeric(row.ACTUAL_SECONDS) : null,
     trafficChecks: Number(row.TRAFFIC_CHECK_COUNT ?? 0), trafficReroutes: Number(row.TRAFFIC_REROUTE_COUNT ?? 0),
-    navigationRequests: Number(row.NAVIGATION_REROUTE_COUNT ?? 0) };
+    navigationRequests: Number(row.NAVIGATION_REROUTE_COUNT ?? 0), routingUsage:usageEstimate(row) };
 }
 
-export async function adminAnalytics(db, actor, query = {}) {
+export async function adminAnalytics(db, actor, query = {}, budget = matrixSettings()) {
   expect(actor.role === 'admin', 'This action is unavailable to your role.', 403);
   const days = Number(query.days ?? 30);
   expect([7, 30, 90].includes(days), 'Choose 7, 30 or 90 days.');
@@ -94,13 +95,16 @@ export async function adminAnalytics(db, actor, query = {}) {
     r.TOTAL_DISTANCE_M AS OPTIMIZED_METERS, r.TOTAL_DURATION_S AS OPTIMIZED_SECONDS,
     EXTRACT(EPOCH FROM (t.FINISHED_AT - t.STARTED_AT)) AS ACTUAL_SECONDS,
     t.TRAFFIC_CHECK_COUNT, t.TRAFFIC_REROUTE_COUNT, t.NAVIGATION_REROUTE_COUNT,
+    usage.MATRIX_ELEMENTS, usage.MATRIX_LIMIT, usage.ROUTE_PRO, usage.ROUTE_ENTERPRISE,
     (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID) AS STOPS,
     (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID AND x.STATUS IN ('PICKED_UP','DROPPED')) AS PICKED
     FROM TRIPS t JOIN BUSES b ON b.BUS_ID = t.BUS_ID
+    LEFT JOIN ROUTING_USAGE usage ON usage.SCOPE=COALESCE(t.ROUTING_USAGE_KEY,'trip:' || CAST(t.TRIP_ID AS TEXT))
     LEFT JOIN BUS_ROUTES r ON r.ROUTE_ID = (SELECT MAX(a.ROUTE_ID) FROM BUS_ROUTES a
       WHERE a.TRIP_ID = t.TRIP_ID AND a.PLAN_KEY IS NOT NULL AND a.REASON IN ('INITIAL','ADMIN'))
     WHERE t.TRIP_DATE >= TO_DATE(:from, 'YYYY-MM-DD') AND t.TRIP_DATE <= TO_DATE(:today, 'YYYY-MM-DD')
     AND t.STATUS <> 'CANCELLED' AND (:bus::integer IS NULL OR t.BUS_ID = :bus)
     ORDER BY t.TRIP_DATE DESC, t.TRIP_ID DESC`, { from, today, bus });
-  return { from, to: today, trips: rows.map(analyticsTrip) };
+  const dayUsage=(await db.rows('SELECT MATRIX_ELEMENTS FROM ROUTING_USAGE WHERE SCOPE=:scope',{scope:'day:'+today}))[0];
+  return { from, to: today, trips: rows.map(analyticsTrip), dailyMatrix:{used:Number(dayUsage?.MATRIX_ELEMENTS??0),limit:budget.daily} };
 }

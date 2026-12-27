@@ -2,6 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
 import { connectPostgres } from './db.js';
+import { matrixSettings } from './routingBudget.js';
 
 let db;
 try {
@@ -25,6 +26,8 @@ try {
     await tx.rows('SELECT HISTORY_ID FROM PARENT_TRIP_HISTORY LIMIT 0');
     await tx.rows('SELECT APPROACHED_AT FROM TRIP_STOPS LIMIT 0');
     await tx.rows('SELECT SID_HASH, USER_ID, SESSION_DATA, EXPIRES_AT_MS FROM APP_SESSIONS LIMIT 0');
+    await tx.rows('SELECT ROUTING_USAGE_KEY FROM TRIPS LIMIT 0');
+    await tx.rows('SELECT SCOPE, MATRIX_ELEMENTS, MATRIX_LIMIT, ROUTE_PRO, ROUTE_ENTERPRISE FROM ROUTING_USAGE LIMIT 0');
     return tx.rows('SELECT current_database() AS DATABASE_NAME');
   });
   console.log('PostgreSQL Database Connected:', test[0].DATABASE_NAME);
@@ -35,6 +38,7 @@ try {
     allowedOrigins: (env.FRONTEND_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173')
       .split(',').map(origin => origin.trim()).filter(Boolean),
     googleKey: env.GOOGLE_ROUTES_API_KEY?.trim(),
+    matrixBudget: matrixSettings(env),
     secureCookie: env.COOKIE_SECURE === 'true' || onRender,
     trustProxy: env.TRUST_PROXY === 'true' || onRender,
   });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isFreshLocation, nextPickup, nextRoadLeg, watchDriverLocation, retainNavigationSnapshot } from '../frontend/src/liveNavigation.js';
+import { remainingStudents, isFreshLocation, nextPickup, nextRoadLeg, watchDriverLocation, retainNavigationSnapshot } from '../frontend/src/liveNavigation.js';
 
 const a = { id:'1', lat:31.95, lng:35.91 };
 const b = { id:'2', lat:31.96, lng:35.92 };
@@ -47,3 +47,5 @@ success(position(31.954));
 assert.equal(fixes.length,2,'late GPS callback ignored after cleanup');
 watchDriverLocation(null,()=>{},status=>assert.equal(status,'unavailable'))();
 console.log('PASS: next-stop selection, school and leg matching, live GPS fixes, inaccurate/stale rejection and watcher cleanup.');
+
+assert.deepEqual(remainingStudents({order:[{id:'1',name:'Ali'},{id:'2',name:'Sara'},{id:'3',name:'Mays'}],remainingOrder:[{id:'3',name:'Mays'},{id:'1',name:'Ali'}]},['1']).map(x=>x.name),['Mays']);
