@@ -255,6 +255,8 @@ const server = {
   },
   readTrip: id => request(`/trips/${encodeURIComponent(id)}`),
   deleteTrip: id => request(`/trips/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  auditLogs: (filters, page=1) => request('/admin/audit-logs?'+new URLSearchParams({...filters,page})),
+  exportAudit: filters => request('/admin/audit-logs/export?'+new URLSearchParams(filters)),
   analytics: (days, bus) => request(`/admin/analytics?days=${encodeURIComponent(days)}&bus=${encodeURIComponent(bus || '')}`),
   parentHistory: childId => request('/parent/history?childId='+encodeURIComponent(childId)),
   parentRequests: childId => request('/parent/requests?childId='+encodeURIComponent(childId)),

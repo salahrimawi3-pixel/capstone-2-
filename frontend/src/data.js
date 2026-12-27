@@ -66,6 +66,7 @@ export const NAVIGATION = {
     ['routes', 'Trips & routes'],
     ['analytics', 'Performance analytics'],
     ['parent-inbox', 'Parent requests'],
+    ['audit-logs', 'Audit logs'],
   ],
   driver: [['trip', 'My trip']],
   parent: [['child', 'My child']],

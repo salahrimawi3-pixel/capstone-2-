@@ -134,3 +134,29 @@ matrix uses 100 elements; a routine trip uses no further matrix elements.
 Previously it used 384 elements when every pickup reoptimized. Under
 default limits a run with 100 initial elements can reserve up to 200
 elements including congestion-triggered updates, subject to the daily cap.
+
+### Admin audit logs
+
+Apply `database/13_admin_audit_logs_postgres.sql` in Supabase before deploying
+this version. The migration preserves existing rows and adds structured events.
+The admin sidebar exposes a read-only activity history with Jordan dates, filters,
+pagination, before/after operational changes, and a CSV export (up to 5,000 events).
+Both list and export require an authenticated admin. The CSV export itself is logged.
+
+New activity covers authentication, account/school/bus/student changes, route
+planning, driver trip actions, meaningful reroutes, parent requests and absences.
+Historical legacy events are preserved but excluded from the structured view because
+old free-text fields may contain private data. Passwords, tokens, exact pickup or
+GPS coordinates, raw request bodies, parent messages and contact details are not
+copied to the structured event summaries. Successful persistent business changes
+and their events commit together; authentication and ephemeral navigation use
+best-effort recording so a logging failure does not prevent sign-in or guidance.
+Rotate or archive historical logs only through an authorized database process.
+
+Run from the repository root:
+```sh
+node tests/audit-logs.mjs
+node tests/auth-http.mjs
+node tests/integration.mjs
+node tests/routing-cost.mjs
+```

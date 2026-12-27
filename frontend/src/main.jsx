@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ParentDashboard } from './ParentDashboard.jsx';
 import { AdminParentInbox } from './AdminParentInbox.jsx';
+import { AuditLogs } from './AuditLogs.jsx';
 import { PerformanceAnalytics } from './PerformanceAnalytics.jsx';
 import { Overview, Records, Routes } from './Admin.jsx';
 import { api, isDemo, AUTH_EXPIRED_EVENT } from './api.js';
@@ -168,6 +169,7 @@ function App() {
             {view === 'routes' && <Routes {...props} />}
             {view === 'analytics' && <PerformanceAnalytics {...props} />}
             {view === 'parent-inbox' && <AdminParentInbox {...props} />}
+            {view === 'audit-logs' && session.role==='admin' && <AuditLogs />}
             {view === 'trip' && <DriverTrip {...props} />}
             {view === 'child' && (
               isDemo ? <ParentTrip data={data} refresh={refresh} /> : <ParentDashboard data={data} account={session} />

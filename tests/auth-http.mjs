@@ -6,6 +6,7 @@ import {createApp} from '../backend/app.js';
 
 const sqlite=new DatabaseSync(':memory:');
 sqlite.exec(`CREATE TABLE USERS(USER_ID INTEGER PRIMARY KEY,USER_ROLE TEXT,NAME TEXT,EMAIL TEXT,PASSWORD_HASH TEXT,IS_ACTIVE INTEGER);
+CREATE TABLE AUDIT_LOGS(AUDIT_ID INTEGER PRIMARY KEY,USER_ID INTEGER,USER_ROLE TEXT,ACTION TEXT,TARGET_TYPE TEXT,TARGET_ID INTEGER,EVENT_MS INTEGER,EVENT_CATEGORY TEXT,EVENT_OUTCOME TEXT,ACTOR_NAME TEXT,EVENT_DETAILS TEXT);
 CREATE TABLE APP_SESSIONS(SID_HASH TEXT PRIMARY KEY,USER_ID INTEGER,SESSION_DATA TEXT,EXPIRES_AT_MS INTEGER);`);
 const hashed=await bcrypt.hash('test-only-pass',4);
 for(const [id,role] of [[1,'admin'],[2,'driver'],[3,'parent']])sqlite.prepare('INSERT INTO USERS VALUES(?,?,?,?,?,1)').run(id,role,role,role+'@example.test',hashed);
@@ -30,11 +31,15 @@ async function request(path,method='GET',body){
 }
 try{
   assert.equal((await request('/auth/me')).status,401);
+  assert.equal((await request('/admin/audit-logs')).status,401);
+  assert.equal((await request('/auth/login','POST',{email:'fake@example.test',password:'wrong-test-pass'})).status,401);
   let response=await request('/auth/login','POST',{email:'parent@example.test',password:'test-only-pass',remember:true});
   assert.equal(response.status,200);
   assert.match(response.headers.get('set-cookie'),/HttpOnly/);
   let user=await response.json();
   assert.equal(user.role,'parent');
+  assert.equal((await request('/admin/audit-logs')).status,403);
+  assert.equal((await request('/admin/audit-logs/export')).status,403);
   assert.ok(user.expiresAt-Date.now()>29*24*3600000);
   assert.equal((await (await request('/auth/me')).json()).role,'parent');
   // Backend process recreated; only the database and browser cookie survive.
@@ -47,10 +52,19 @@ try{
   response=await request('/auth/login','POST',{email:'admin@example.test',password:'test-only-pass',remember:true});
   user=await response.json();
   assert.equal(user.role,'admin');assert.ok(user.expiresAt-Date.now()<=8*3600000);
+  const audit=await (await request('/admin/audit-logs')).json();
+  assert.ok(audit.events.some(e=>e.action==='LOGIN_FAILED'&&e.actorId===null));
+  assert.ok(audit.events.some(e=>e.action==='LOGIN'&&e.role==='parent'));
+  assert.ok(audit.events.some(e=>e.action==='LOGOUT'));
+  assert.ok(!JSON.stringify(audit).includes('wrong-test-pass'));
+  assert.equal((await request('/admin/audit-logs','DELETE')).status,404);
+  assert.equal((await request('/admin/audit-logs/export')).status,200);
+  assert.ok(sqlite.prepare("SELECT * FROM AUDIT_LOGS WHERE ACTION='AUDIT_EXPORTED'").get());
   sqlite.exec('UPDATE APP_SESSIONS SET EXPIRES_AT_MS=0');
   assert.equal((await request('/auth/me')).status,401);
   response=await request('/auth/login','POST',{email:'driver@example.test',password:'test-only-pass'});
   assert.equal(response.status,200);
+  assert.equal((await request('/admin/audit-logs')).status,403);
   sqlite.exec('UPDATE USERS SET IS_ACTIVE=0 WHERE USER_ID=2');
   assert.equal((await request('/auth/me')).status,401);
   console.log('PASS: actual Express HTTP login, first-use cookie, server restart, logout invalidation, role duration, expiration and deactivation.');

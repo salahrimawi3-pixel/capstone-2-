@@ -111,6 +111,7 @@ export async function saveStudent(db, id, body) {
   for (const parent of parentIds) if (!existing.some(link => Number(link.USER_ID) === parent)) {
     await db.execute('INSERT INTO STUDENT_GUARDIANS (STUDENT_ID, USER_ID) VALUES (:id, :parent)', { id, parent });
   }
+  return id;
 }
 
 async function availableDriver(db, value, busId = null) {
@@ -152,8 +153,8 @@ export async function addBus(db, body) {
   expect(Number.isInteger(cap) && cap >= 1 && cap <= 999, 'Capacity must be between 1 and 999.');
   expect(await first(db, 'SELECT SCHOOL_ID FROM SCHOOLS WHERE SCHOOL_ID = :school AND IS_ACTIVE = 1 FOR UPDATE', { school }), 'School not found.', 404);
   const driver = await availableDriver(db, body.driverId);
-  await db.execute('INSERT INTO BUSES (PLATE_NUMBER, SCHOOL_ID, CAPACITY, DRIVER_ID) VALUES (:plate, :school, :cap, :driver)',
-    { plate, school, cap, driver });
+  return db.insert('INSERT INTO BUSES (PLATE_NUMBER, SCHOOL_ID, CAPACITY, DRIVER_ID) VALUES (:plate, :school, :cap, :driver)',
+    { plate, school, cap, driver }, 'BUS_ID');
 }
 
 async function noOpenStudentTrip(db, id) {

@@ -10,6 +10,7 @@ import { adminAnalytics, adminFleet, recordFleetLocation } from './fleetAnalytic
 import { reportAbsence, absencesForDay, parentHistory, parentRequests, createParentRequest, adminParentInbox, reviewParentRequest } from './parentServices.js';
 import { persistentSessionStore, sessionLifetime } from './sessionStore.js';
 import { createTrafficMonitor } from './trafficMonitor.js';
+import { recordAudit, tryAudit, auditSnapshot, auditChanges, listAudit } from './auditLogs.js';
 
 const sessionCall = (req, action) => new Promise((resolve, reject) =>
   req.session[action](error => error ? reject(error) : resolve()));
@@ -73,18 +74,25 @@ export function createApp(db, config) {
       'Invalid credentials.', 401);
     const row = await db.run(tx => first(tx,
       'SELECT USER_ID, USER_ROLE, NAME, PASSWORD_HASH FROM USERS WHERE LOWER(EMAIL) = :email AND IS_ACTIVE = 1', { email }));
-    expect(row && await bcrypt.compare(password, row.PASSWORD_HASH), 'Invalid credentials.', 401);
+    if (!(row && await bcrypt.compare(password, row.PASSWORD_HASH))) {
+      // A failed login is not an authenticated action. Never store the submitted email/password.
+      await tryAudit(db,null,{category:'Authentication',action:'LOGIN_FAILED',outcome:'failed'});
+      expect(false,'Invalid credentials.',401);
+    }
     await sessionCall(req, 'regenerate');
     const lifetime=sessionLifetime(row.USER_ROLE,req.body?.remember===true);
     req.session.actor = { id: Number(row.USER_ID), role: row.USER_ROLE, name: row.NAME };
     req.session.expiresAt=Date.now()+lifetime;
     req.session.cookie.maxAge=lifetime;
     await sessionCall(req,'save');
+    await tryAudit(db,req.session.actor,{category:'Authentication',action:'LOGIN',target:'User',id:row.USER_ID});
     res.json({id:String(row.USER_ID),role:row.USER_ROLE,name:row.NAME,expiresAt:req.session.expiresAt});
   });
   api.post('/auth/logout', async (req, res) => {
+    const actor=req.session.actor;
     plans.delete(req.sessionID);
     await sessionCall(req, 'destroy');
+    if(actor)await tryAudit(db,actor,{category:'Authentication',action:'LOGOUT',target:'User',id:actor.id});
     res.clearCookie('smartroute.sid', cookieOptions).status(204).end();
   });
   api.use(async (req, _res, next) => {
@@ -112,22 +120,33 @@ export function createApp(db, config) {
     res.json({ ...result, today: ammanDay() });
   });
 
-  const adminUpdate = work => async (req, res) => {
+  const adminUpdate = (target, work, actionOverride) => async (req, res) => {
     const result = await db.run(async tx => {
-      await work(tx, req);
+      const id=req.params.id?identifier(req.params.id):null;
+      // Match the existing student's bus-before-student lock order.
+      if(id&&target==='Student'&&req.method==='PATCH')await first(tx,'SELECT BUS_ID FROM BUSES WHERE BUS_ID=:busId FOR UPDATE',{busId:identifier(req.body.bus)});
+      const before=await auditSnapshot(tx,target,id,true);
+      const created=await work(tx, req);
+      const targetId=id??created;
+      const after=await auditSnapshot(tx,target,targetId);
+      const action=actionOverride??(target.toUpperCase()+'_'+({POST:'CREATED',PATCH:'UPDATED',DELETE:'DEACTIVATED'}[req.method]));
+      const details=target==='Trip'&&req.method==='POST'
+        ?{routeVersion:after?.CURRENT_ROUTE_VERSION,tripType:after?.TRIP_TYPE,busId:after?.BUS_ID,status:after?.STATUS}
+        :auditChanges(before,after,{passwordChanged:req.method==='PATCH'&&['Driver','Parent'].includes(target)&&Boolean(req.body?.password)});
+      await recordAudit(tx,req.actor,{category:target==='Trip'?'Trips':'Management',action,target,id:targetId,details});
       return dashboard(tx, req.actor);
     });
     res.json({ ...result, today: ammanDay() });
   };
-  api.post('/students', admin, adminUpdate((tx, req) => saveStudent(tx, null, req.body)));
-  api.patch('/students/:id', admin, adminUpdate((tx, req) => saveStudent(tx, identifier(req.params.id), req.body)));
-  api.delete('/students/:id', admin, adminUpdate((tx, req) => removeStudent(tx, identifier(req.params.id))));
-  api.post('/schools', admin, adminUpdate((tx, req) => saveSchool(tx, null, req.body)));
-  api.patch('/schools/:id', admin, adminUpdate((tx, req) => saveSchool(tx, identifier(req.params.id), req.body)));
-  api.delete('/schools/:id', admin, adminUpdate((tx, req) => removeSchool(tx, identifier(req.params.id))));
-  api.post('/buses', admin, adminUpdate((tx, req) => addBus(tx, req.body)));
-  api.patch('/buses/:id', admin, adminUpdate((tx, req) => updateBus(tx, identifier(req.params.id), req.body)));
-  api.delete('/buses/:id', admin, adminUpdate((tx, req) => removeBus(tx, identifier(req.params.id))));
+  api.post('/students', admin, adminUpdate('Student',(tx, req) => saveStudent(tx, null, req.body)));
+  api.patch('/students/:id', admin, adminUpdate('Student',(tx, req) => saveStudent(tx, identifier(req.params.id), req.body)));
+  api.delete('/students/:id', admin, adminUpdate('Student',(tx, req) => removeStudent(tx, identifier(req.params.id))));
+  api.post('/schools', admin, adminUpdate('School',(tx, req) => saveSchool(tx, null, req.body)));
+  api.patch('/schools/:id', admin, adminUpdate('School',(tx, req) => saveSchool(tx, identifier(req.params.id), req.body)));
+  api.delete('/schools/:id', admin, adminUpdate('School',(tx, req) => removeSchool(tx, identifier(req.params.id))));
+  api.post('/buses', admin, adminUpdate('Bus',(tx, req) => addBus(tx, req.body)));
+  api.patch('/buses/:id', admin, adminUpdate('Bus',(tx, req) => updateBus(tx, identifier(req.params.id), req.body)));
+  api.delete('/buses/:id', admin, adminUpdate('Bus',(tx, req) => removeBus(tx, identifier(req.params.id))));
   for (const role of ['driver', 'parent']) {
     const path = '/' + role + 's';
     const save = id => async (tx, req) => {
@@ -139,16 +158,27 @@ export function createApp(db, config) {
           'Use a password of at least 8 characters and at most 72 bytes.');
         hash = await bcrypt.hash(password, 10);
       }
-      await saveAccount(tx, role, editing ? identifier(req.params.id) : null, req.body, hash);
+      const saved=await saveAccount(tx, role, editing ? identifier(req.params.id) : null, req.body, hash);
       if(editing && hash) await tx.execute('DELETE FROM APP_SESSIONS WHERE USER_ID=:id',{id:identifier(req.params.id)});
+      return saved;
     };
-    api.post(path, admin, adminUpdate(save(null)));
-    api.patch(path + '/:id', admin, adminUpdate(save(true)));
-    api.delete(path + '/:id', admin, adminUpdate(async (tx, req) => {
+    const target=role==='driver'?'Driver':'Parent';
+    api.post(path, admin, adminUpdate(target,save(null)));
+    api.patch(path + '/:id', admin, adminUpdate(target,save(true)));
+    api.delete(path + '/:id', admin, adminUpdate(target,async (tx, req) => {
       const id=identifier(req.params.id); await removeAccount(tx,role,id);
       await tx.execute('DELETE FROM APP_SESSIONS WHERE USER_ID=:id',{id});
     }));
   }
+  api.get('/admin/audit-logs',admin,async(req,res)=>res.json(await db.run(tx=>listAudit(tx,req.query))));
+  api.get('/admin/audit-logs/export',admin,async(req,res)=>{
+    const result=await db.run(async tx=>{
+      const report=await listAudit(tx,req.query,true);
+      await recordAudit(tx,req.actor,{category:'Management',action:'AUDIT_EXPORTED',target:'Audit log',details:{records:report.events.length,from:report.from,to:report.to}});
+      return report;
+    });
+    res.json(result);
+  });
   api.get('/admin/analytics', admin, async (req, res) => {
     res.json(await db.run(tx => adminAnalytics(tx, req.actor, req.query,config.matrixBudget)));
   });
@@ -160,15 +190,23 @@ export function createApp(db, config) {
   });
   api.get('/parent/history', parent, async (req,res) => res.json(await db.run(tx=>parentHistory(tx,req.actor,req.query.childId))));
   api.get('/parent/requests', parent, async (req,res) => res.json(await db.run(tx=>parentRequests(tx,req.actor,req.query.childId))));
-  api.post('/parent/requests', parent, async (req,res) => res.json(await db.run(tx=>createParentRequest(tx,req.actor,req.body))));
+  api.post('/parent/requests', parent, async (req,res) => res.json(await db.run(async tx=>{
+    const result=await createParentRequest(tx,req.actor,req.body);
+    await recordAudit(tx,req.actor,{category:'Parent requests',action:'PARENT_REQUEST_SUBMITTED',target:'Parent request',id:result[0]?.id,details:{type:req.body.kind,studentId:identifier(req.body.childId)}});
+    return result;
+  })));
   api.post('/parent/absence', parent, async (req,res) => {
-    const result = await db.run(tx=>reportAbsence(tx,req.actor,req.body,async(id,status)=>{
+    const result = await db.run(async tx=>{
+      const report=await reportAbsence(tx,req.actor,req.body,async(id,status)=>{
       const row = status === 'IN_PROGRESS' ? await first(tx,'SELECT LATITUDE,LONGITUDE,ACCURACY_M,FIX_MS FROM FLEET_LIVE_POSITIONS WHERE TRIP_ID=:id',{id}) : null;
       const fix = row && {lat:row.LATITUDE,lng:row.LONGITUDE,accuracy:row.ACCURACY_M,timestamp:Number(row.FIX_MS)};
       // One existing route generation per accepted report, never on reads/polling.
       try { await regenerateRemainingRoute(tx,id,buildRoute,config.googleKey,validDriverLocation(fix)?fix:null,undefined,status==='PLANNED'?'ADMIN':'OFF_ROUTE',status==='PLANNED'); }
       catch(error) { if(error instanceof RoutingBudgetError)throw error; console.error('Absence replan:',error.message); expect(false,'Could not recalculate the route. Absence was not saved; please retry or contact the administrator.',502); }
-    }));
+      });
+      if(report.status!=='already_reported')await recordAudit(tx,req.actor,{category:'Parent requests',action:'ABSENCE_REPORTED',target:'Student',id:identifier(req.body.childId),details:{date:req.body.date??ammanDay(),routeUpdated:report.status==='route_updated'}});
+      return report;
+    });
     res.json(result);
   });
   api.get('/admin/parent-inbox', admin, async (req,res)=>res.json(await db.run(tx=>adminParentInbox(tx,req.actor))));
@@ -177,6 +215,7 @@ export function createApp(db, config) {
       try { await regenerateRemainingRoute(tx,tripId,buildRoute,config.googleKey,null,undefined,'ADMIN',true); }
       catch(error){if(error instanceof RoutingBudgetError)throw error;console.error('Location change replan:',error.message);expect(false,'Could not recalculate an affected planned trip. No location change was saved; please retry.',502);}
     });
+    await recordAudit(tx,req.actor,{category:'Parent requests',action:'PARENT_REQUEST_REVIEWED',target:'Parent request',id:identifier(req.params.id),details:{changes:{Status:{before:'PENDING',after:req.body.status}}}});
     return adminParentInbox(tx,req.actor);
   })));
   api.get('/admin/absences', admin, async(req,res)=>{
@@ -187,7 +226,7 @@ export function createApp(db, config) {
   api.get('/trips/:id', admin, async (req, res) => {
     res.json(await db.run(tx => readAdminTrip(tx, identifier(req.params.id))));
   });
-  api.delete('/trips/:id', admin, adminUpdate((tx, req) => cancelAdminTrip(tx, identifier(req.params.id))));
+  api.delete('/trips/:id', admin, adminUpdate('Trip',(tx, req) => cancelAdminTrip(tx, identifier(req.params.id)),'TRIP_CANCELLED'));
 
   api.post('/routes/optimize', admin, async (req, res) => {
     const inputs = await db.run(tx => planInputs(tx, req.body));
@@ -204,17 +243,19 @@ export function createApp(db, config) {
     // Traffic speed data is only needed for the immediate map display.
     const { trafficSnapshot, nextLeg, ...planRoute } = route;
     plans.set(req.sessionID, { ...inputs, route: planRoute, id, usageKey, expires: Date.now() + planLifetime });
+    await tryAudit(db,req.actor,{category:'Routing',action:'ROUTE_OPTIMIZED',target:'Bus',id:inputs.bus.id,details:{date:inputs.day,tripType:inputs.type,stops:inputs.stops.length}});
     res.json({ ...planRoute, trafficSnapshot, id });
   });
-  api.post('/trips', admin, adminUpdate(async (tx, req) => {
+  api.post('/trips', admin, adminUpdate('Trip',async (tx, req) => {
     const plan = plans.get(req.sessionID);
     expect(plan && plan.id === req.body?.planId && plan.expires > Date.now(),
       'The plan expired or changed. Generate the route again.', 409);
-    await savePlan(tx, plan);
-  }));
+    return savePlan(tx, plan);
+  },'TRIP_PLAN_SAVED'));
   api.post('/driver/trip/start', driver, async (req,res) => {
     const result=await db.run(async tx=>{
       const {id,freshRoute}=await startDriverRun(tx,req.actor,req.body,buildRoute,config.googleKey);
+      await recordAudit(tx,req.actor,{category:'Trips',action:'TRIP_STARTED',target:'Trip',id,details:{tripType:req.body.tripType,stops:req.body.studentIds.length}});
       return dashboard(tx,req.actor,undefined,id,freshRoute);
     });
     res.json({...result,today:ammanDay()});
@@ -222,6 +263,13 @@ export function createApp(db, config) {
   api.patch('/driver/trip', driver, async (req, res) => {
     const result = await db.run(async tx => {
       const freshRoute = await updateTrip(tx, req.actor, req.body, buildRoute, config.googleKey);
+      const {action,tripId,studentId}=req.body;
+      const actions={start:'TRIP_STARTED',pickup:'STUDENT_PICKED_UP',dropoff:'STUDENT_DROPPED_OFF',reroute:'ROUTE_REFRESHED',finish:'TRIP_COMPLETED',reset:'TRIP_RESET'};
+      // A repeated pickup/drop-off returns no fresh route and must not count twice.
+      if(!['pickup','dropoff'].includes(action)||freshRoute)await recordAudit(tx,req.actor,{
+        category:action==='reroute'?'Routing':'Trips',action:actions[action],target:'Trip',id:identifier(tripId),
+        details:{...(['pickup','dropoff'].includes(action)?{studentId:identifier(studentId)}:{}),...(freshRoute?.version?{routeVersion:freshRoute.version}:{})}
+      });
       return dashboard(tx, req.actor, undefined, req.body.action==='finish'?undefined:identifier(req.body.tripId), freshRoute);
     });
     res.json({ ...result, today: ammanDay() });
@@ -231,6 +279,7 @@ export function createApp(db, config) {
       const checked = await monitorTripTraffic(tx, req.actor, req.body, {
         monitor: trafficMonitor, checkRoute: checkOrderedRouteTraffic, buildRoute, googleKey: config.googleKey,
       });
+      if(checked.freshRoute)await recordAudit(tx,req.actor,{category:'Routing',action:'TRAFFIC_ROUTE_UPDATED',target:'Trip',id:identifier(req.body.tripId),details:{routeVersion:checked.freshRoute.version}});
       const updated = checked.refresh
         ? await dashboard(tx, req.actor, undefined, identifier(req.body.tripId), checked.freshRoute)
         : null;
@@ -246,10 +295,17 @@ export function createApp(db, config) {
     try { leg = await refreshNavigationLeg(permit.origin, permit.target, config.googleKey, scoped({usageKey:permit.usageKey})); }
     catch { return res.json({ status: 'unavailable', count: permit.count }); }
     const current = await db.run(tx => navigationReservationCurrent(tx, req.actor, permit));
+    if(current)await tryAudit(db,req.actor,{category:'Routing',action:'NAVIGATION_REROUTED',target:'Trip',id:req.body.tripId,details:{rerouteCount:permit.count}});
     res.json(current ? { status: 'rerouted', count: permit.count, leg } : { status: 'route_changed', count: permit.count });
   });
   api.use((_req, res) => res.status(404).json({ message: 'API endpoint not found.' }));
-  api.use((error, _req, res, _next) => {
+  api.use(async (error, req, res, _next) => {
+    const path=req.route?.path;
+    if(req.actor&&['POST','PATCH','DELETE'].includes(req.method)&&typeof path==='string'&&
+      !['/driver/location','/driver/trip/traffic','/driver/trip/navigation-reroute'].includes(path)){
+      const group=path.startsWith('/parent/')||path.startsWith('/admin/parent-inbox')?'Parent requests':path.includes('trip')?'Trips':path.includes('routes')?'Routing':'Management';
+      await tryAudit(db,req.actor,{category:group,action:'ACTION_REJECTED',outcome:'failed',details:{operation:req.method+' '+path,status:error.code==='23505'?409:(error.status??500)}});
+    }
     if (error.code === '23505') return res.status(409).json({ message: 'A record with those details already exists.' });
     const status = error.status ?? 500;
     if (status >= 500) {

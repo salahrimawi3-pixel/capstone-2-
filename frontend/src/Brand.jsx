@@ -7,6 +7,7 @@ const paths = {
   schools: <><path d="M3 21h18M5 21V10l7-6 7 6v11M10 21v-6h4v6M9 11h6M12 4V2"/></>,
   buses: <><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M8 6h8M7 18v3m10-3v3M2 8v3m20-3v3"/><circle cx="8" cy="15" r=".8"/><circle cx="16" cy="15" r=".8"/></>,
   routes: <><circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h9a4 4 0 0 1 0 8H8a2 2 0 0 0 0 4h9"/></>,
+  'audit-logs': <><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 10h6m-6 4h6m-6 4h4"/></>,
   analytics: <><path d="M3 3v18h18M7 16v-4m5 4V7m5 9v-6"/></>,
   'parent-inbox': <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></>,
   trip: <><path d="m3 11 18-8-8 18-2-8-8-2Z"/></>,
