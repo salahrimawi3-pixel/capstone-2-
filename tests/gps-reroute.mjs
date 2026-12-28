@@ -36,11 +36,12 @@ INSERT INTO STUDENTS (STUDENT_ID, NAME, BUS_ID) VALUES (1,'A',1),(2,'B',1),(3,'C
 INSERT INTO STUDENT_LOCATIONS VALUES (1,1,'A','Pickup',31.95,35.90,1),(2,2,'B','Pickup',31.96,35.91,1),(3,3,'C','Pickup',31.97,35.92,1);
 INSERT INTO STUDENT_GUARDIANS VALUES (1,2),(2,2);
 `);
+let routeAgeSeconds=300;
 const sql = q => q.replace(/\s+FOR UPDATE\b/g, '')
   .replace(/FETCH FIRST (\d+) ROWS? ONLY/g, 'LIMIT $1')
   .replace(/::integer/g, '')
   .replace(/TO_(DATE|CHAR)\(([^,]+), 'YYYY-MM-DD'\)/g, '$2')
-  .replace(/EXTRACT\(EPOCH FROM \(LOCALTIMESTAMP - CREATED_AT\)\)/g, '300') // fixture: stored route is five minutes old
+  .replace(/EXTRACT\(EPOCH FROM \(LOCALTIMESTAMP - CREATED_AT\)\)/g, String(routeAgeSeconds)) // fixture: clock since the last road update
   .replace(/LOCALTIMESTAMP/g, 'CURRENT_TIMESTAMP');
 const db = {
   rows: async (q, binds={}) => sqlite.prepare(sql(q)).all(binds),
@@ -159,12 +160,19 @@ assert.equal((await monitorTripTraffic(db,driver,{...monitorBody(),location:null
 assert.equal((await monitorTripTraffic(db,driver,{...monitorBody(),version:0},options)).monitor.status,'route_changed');
 assert.equal(probeCalls,0);
 const beforeMonitor = calls.length;
+routeAgeSeconds=299;
+assert.equal((await monitorTripTraffic(db,driver,monitorBody(),options)).monitor.status,'cooldown');
+assert.equal(probeCalls,0,'Recent stop refresh must not trigger a second traffic request');
+routeAgeSeconds=300;
 assert.equal((await monitorTripTraffic(db,driver,monitorBody(),options)).monitor.status,'checked');
 assert.equal(calls.length,beforeMonitor,'normal traffic must not calculate a matrix');
 assert.equal((await monitorTripTraffic(db,driver,monitorBody(),options)).monitor.status,'cooldown');
 assert.equal((await monitorTripTraffic(db,driver,monitorBody(),{...options,monitor:createTrafficMonitor()})).monitor.status,'cooldown','persisted counter survives restart');
 assert.equal(probeCalls,1);
-clock += TRAFFIC_CHECK_INTERVAL_MS;
+clock += 120_000;
+assert.equal((await monitorTripTraffic(db,driver,monitorBody(),{...options,monitor:createTrafficMonitor()})).monitor.status,'cooldown');
+assert.equal(probeCalls,1,'Old two-minute interval is rejected server-side');
+clock += TRAFFIC_CHECK_INTERVAL_MS-120_000;
 probeDuration = 1050; probeStatic = 650;
 const automatic = await monitorTripTraffic(db,driver,monitorBody(),options);
 assert.equal(automatic.monitor.status,'rerouted');

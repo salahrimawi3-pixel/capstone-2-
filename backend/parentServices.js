@@ -217,7 +217,7 @@ export async function markApproaching(db,tripId,location) {
   const next = await first(db,`SELECT x.STUDENT_ID,x.LATITUDE,x.LONGITUDE FROM TRIP_STOPS x JOIN TRIPS t ON t.TRIP_ID=x.TRIP_ID
     JOIN BUS_ROUTES r ON r.TRIP_ID=t.TRIP_ID AND r.VERSION=t.CURRENT_ROUTE_VERSION
     JOIN BUS_ROUTE_STOPS rs ON rs.ROUTE_ID=r.ROUTE_ID AND rs.STUDENT_ID=x.STUDENT_ID
-    WHERE x.TRIP_ID=:id AND x.STATUS='PENDING' ORDER BY rs.STOP_POSITION FETCH FIRST 1 ROW ONLY`,{id:tripId});
+    WHERE x.TRIP_ID=:id AND (x.STATUS='PENDING' OR (t.TRIP_TYPE='AFTERNOON' AND x.STATUS='PICKED_UP')) ORDER BY rs.STOP_POSITION FETCH FIRST 1 ROW ONLY`,{id:tripId});
   if (!next) return;
   const rad = x => x*Math.PI/180;
   const a=Math.sin(rad(location.lat-next.LATITUDE)/2)**2+Math.cos(rad(location.lat))*Math.cos(rad(next.LATITUDE))*Math.sin(rad(location.lng-next.LONGITUDE)/2)**2;
@@ -227,6 +227,7 @@ export async function markApproaching(db,tripId,location) {
 
 export async function parentTripDetails(db,child,tripRow,trip,now=Date.now(),actorId=null) {
   const day=tripRow?.DAY ?? parentToday();
+  const afternoon=tripRow?.TRIP_TYPE==='AFTERNOON';
   const absenceRows=await db.rows(`SELECT TO_CHAR(ABSENCE_DATE, 'YYYY-MM-DD') AS DAY,CAST(REPORTED_AT AS TEXT) AS REPORTED,REPORTED_BY FROM PARENT_ABSENCES
     WHERE STUDENT_ID=:student AND ABSENCE_DATE >= TO_DATE(:today, 'YYYY-MM-DD') ORDER BY ABSENCE_DATE FETCH FIRST 31 ROWS ONLY`,{student:Number(child.id),today:parentToday()});
   const absences=absenceRows.map(r=>({date:r.DAY,reported:r.REPORTED,canCancel:r.DAY>parentToday()&&actorId!=null&&Number(r.REPORTED_BY)===Number(actorId)}));
@@ -241,15 +242,14 @@ export async function parentTripDetails(db,child,tripRow,trip,now=Date.now(),act
       if(age<=300000){tracking=age<=45000?'live':'stale';location={lat:row.LATITUDE,lng:row.LONGITUDE,accuracy:row.ACCURACY_M,timestamp:Number(row.FIX_MS),ageMs:age};}
     }
     const index=trip.route.remainingOrder.findIndex(s=>s.id===child.id);
-    stopsBefore=own.STATUS==='PENDING'&&index>=0?index:null;
+    stopsBefore=(afternoon||own.STATUS==='PENDING')&&index>=0?index:null;
     const plan=await first(db,`SELECT EXTRACT(EPOCH FROM (LOCALTIMESTAMP - CREATED_AT)) AS AGE_SECONDS FROM BUS_ROUTES WHERE TRIP_ID=:id AND VERSION=:version`,{id:tripRow.TRIP_ID,version:tripRow.CURRENT_ROUTE_VERSION});
     const age=Number(plan?.AGE_SECONDS);
     calculatedAge=Number.isFinite(age)?Math.max(0,age):null;
-    const seconds=own.STATUS==='PICKED_UP'?trip.route.optimized.minutes*60:own.ETA_OFFSET_SECONDS;
+    const seconds=!afternoon&&own.STATUS==='PICKED_UP'?(trip.route.optimized.minutes==null?null:trip.route.optimized.minutes*60):own.ETA_OFFSET_SECONDS;
     // Do not present a countdown that has expired as "arrived". No extra API call.
     if(seconds!=null&&calculatedAge!=null&&Number(seconds)>calculatedAge&&calculatedAge<=300) eta=Math.ceil((Number(seconds)-calculatedAge)/60);
   }
-  const afternoon=tripRow?.TRIP_TYPE==='AFTERNOON';
   const notifications=[];
   const add=(type,message,time)=>{if(time) notifications.push({id:(tripRow?.TRIP_ID??'')+'-'+type+'-'+time,type,message,time});};
   if(own?.STATUS==='PENDING'||own?.STATUS==='PICKED_UP'||own?.STATUS==='DROPPED') add('approaching',afternoon?'Bus is approaching your home.':'Bus is approaching your pickup location.',own.APPROACHED);

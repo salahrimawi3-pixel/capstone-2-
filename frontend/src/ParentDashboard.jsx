@@ -112,7 +112,7 @@ export function ParentDashboard({data:initial,account}) {
   const tracking=age<=45000?'live':age<=300000?'stale':'unavailable';
   const location=age<=300000?position:null;
   const absence=details?.absences?.some(a=>a.date===data.today);
-  const state=absence&&(!trip||trip.date===data.today)?'Absence reported':trip?.status==='idle'?'Trip not started':(afternoon?({PENDING:'On board · heading home',DROPPED:'Arrived at home',ABSENT:'Not on board'})[details?.stopStatus]:stateLabel[details?.stopStatus])??'No trip assigned';
+  const state=absence&&(!trip||trip.date===data.today)?'Absence reported':trip?.status==='idle'?'Trip not started':(afternoon?({PENDING:'On board · heading home',PICKED_UP:'On board · heading home',DROPPED:'Arrived at home',ABSENT:'Not on board'})[details?.stopStatus]:stateLabel[details?.stopStatus])??'No trip assigned';
   const etaAt=details?.etaAt;
   const eta=etaAt&&elapsed<60000&&etaAt>now?Math.ceil((etaAt-now)/60000):null;
   const pickup=details?.pickup??child;

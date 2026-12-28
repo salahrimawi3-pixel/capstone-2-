@@ -78,9 +78,10 @@ const extra = await saveAccount(db, 'parent', null, account('Extra', 'extra@exam
 await saveAccount(db, 'parent', guardian, account('Guardian edited','edited@example.test'));
 assert.equal(sqlite.prepare('SELECT PASSWORD_HASH FROM USERS WHERE USER_ID = ?').get(guardian).PASSWORD_HASH, 'hash1');
 assert.equal((await parents(db)).find(p => p.id === String(guardian)).email, 'edited@example.test');
-await addBus(db, {plate:'T-002',schoolId:1,cap:10});
+await addBus(db, {plate:'T-002',cap:10});
 const bus2 = (await buses(db)).find(b => b.plate === 'T-002');
-await updateBus(db, Number(bus2.id), {plate:'T-003',schoolId:1,cap:12});
+await updateBus(db, Number(bus2.id), {plate:'T-003',cap:12});
+assert.equal((await buses(db)).find(b=>b.id===bus2.id).schoolId,1);
 const driver2 = await saveAccount(db, 'driver', null, account('Driver 2','driver2@example.test',bus2.id),'hash');
 assert.equal((await drivers(db)).find(d => d.id === String(driver2)).bus,bus2.id);
 await assert.rejects(transaction(() => saveAccount(db, 'driver', null, account('Duplicate driver','duplicate@example.test',bus2.id),'hash')), /unassigned/);

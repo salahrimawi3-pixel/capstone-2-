@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { remainingStudents, isFreshLocation, nextPickup, nextRoadLeg, watchDriverLocation, retainNavigationSnapshot } from '../frontend/src/liveNavigation.js';
+import { remainingStudents, isFreshLocation, isPreciseLocation, nextPickup, nextRoadLeg, watchDriverLocation, retainNavigationSnapshot } from '../frontend/src/liveNavigation.js';
 
+const startFix={lat:31.95,lng:35.90,accuracy:100,timestamp:Date.now()};
+assert.ok(isPreciseLocation(startFix));
+assert.ok(!isPreciseLocation({...startFix,accuracy:101}));
+assert.ok(!isPreciseLocation({...startFix,timestamp:Date.now()-31000}));
+assert.ok(!isPreciseLocation(null));
 const a = { id:'1', lat:31.95, lng:35.91 };
 const b = { id:'2', lat:31.96, lng:35.92 };
 const route = { order:[a,b], remainingOrder:[b,a], nextLeg:{targetId:'2',encodedPolyline:'first-leg'} };

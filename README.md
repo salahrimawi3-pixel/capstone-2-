@@ -160,3 +160,26 @@ node tests/auth-http.mjs
 node tests/integration.mjs
 node tests/routing-cost.mjs
 ```
+
+### Five-minute traffic monitoring and single-school operation
+
+- While the driver is actively navigating with the page open, traffic is checked
+  five minutes after the last route calculation and then every five minutes.
+  The server also rejects premature checks; live GPS updates alone do not
+  call the traffic API. A stop confirmation normally refreshes the roads
+  in the existing order, so it does not need an immediate extra traffic check.
+  The existing matrix allowances, wrong-turn cooldown, and navigation limits
+  remain unchanged. Significant congestion may still trigger a budgeted
+  full reoptimization. This is not a cap on all Google Maps charges.
+- Both pickup and drop-off require a fresh device fix accurate to within
+  100 metres before starting. The initial afternoon plan starts at school.
+  After starting, an actual drop-off confirmation remains recorded even if
+  the next route cannot be calculated. Finish trip is enabled only after
+  every included home drop-off is confirmed, even when GPS is unavailable.
+- School administration has been removed from the admin UI and mutation API.
+  Register new buses against the sole active school already in the database;
+  existing buses retain their school assignment. No school or historical data
+  is deleted. If multiple active schools exist, resolve that configuration
+  with the database administrator before adding buses.
+- No new SQL migration is required for this patch, assuming the previous
+  routing-usage, audit-log, parent and daily-trip migrations were applied.

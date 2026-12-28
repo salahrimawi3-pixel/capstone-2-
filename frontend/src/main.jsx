@@ -163,7 +163,7 @@ function App() {
           </aside>
           <main className="main">
             {view === 'overview' && <Overview data={data} />}
-            {['students', 'drivers', 'buses', 'parents', 'schools'].includes(view) && (
+            {['students', 'drivers', 'buses', 'parents'].includes(view) && (
               <Records key={view} type={view} {...props} />
             )}
             {view === 'routes' && <Routes {...props} />}

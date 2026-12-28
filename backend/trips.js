@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { buses, drivers, expect, first, identifier, parents, schools, students } from './records.js';
 import { absencesForDay, archiveParentHistory, parentTripDetails } from './parentServices.js';
-import { evaluateTraffic, MAX_AUTOMATIC_CHECKS } from './trafficMonitor.js';
+import { evaluateTraffic, MAX_AUTOMATIC_CHECKS, TRAFFIC_CHECK_INTERVAL_MS } from './trafficMonitor.js';
 import { RoutingBudgetError } from './routingBudget.js';
 
 export function tripType(value = 'MORNING') {
@@ -48,6 +48,7 @@ async function routeStart(db, tripId, school, location, pickedStudentId) {
   return validPoint(point) ? { point, source: 'pickup' } : { point: school, source: 'school' };
 }
 const freshPreciseLocation = (fix,now=Date.now()) => validDriverLocation(fix,now)&&fix.accuracy<=100&&now-fix.timestamp<=30000;
+const startLocationError='Allow accurate location access and retry while safely parked.';
 async function actualDropoffOrigin(db,tripId,location) {
   const now=Date.now();
   const usable=fix=>freshPreciseLocation(fix,now);
@@ -104,7 +105,8 @@ async function loadTrip(db, trip, bus) {
   const distance = guidancePending?null:km(routeRow.TOTAL_DISTANCE_M);
   const duration = guidancePending?null:minutes(routeRow.TOTAL_DURATION_S);
   const arrivalMinutes = included.map(row => row.ETA_OFFSET_SECONDS == null ? null : minutes(row.ETA_OFFSET_SECONDS));
-  const remainingOrder = stops.filter(row => row.STATUS === 'PENDING').map(point);
+  // A legacy afternoon stop marked PICKED_UP is still on board, not delivered.
+  const remainingOrder = stops.filter(row => row.STATUS === 'PENDING' || (afternoon && row.STATUS === 'PICKED_UP')).map(point);
   const route = {
     id: String(routeRow.ROUTE_ID), version: trip.CURRENT_ROUTE_VERSION, order,
     remainingOrder, path: guidancePending||afternoon&&!remainingOrder.length ? [...remainingOrder] : [start, ...remainingOrder, ...(afternoon?[]:[bus.school])], school: bus.school, endsAtSchool: !afternoon, tripType: trip.TRIP_TYPE,
@@ -115,7 +117,7 @@ async function loadTrip(db, trip, bus) {
       order: manualOrder, path: pathFor(manualOrder) },
   };
   return { id: String(trip.TRIP_ID), date: trip.DAY, type: trip.TRIP_TYPE, status: status[trip.STATUS], route,
-    pickedUpIds: stops.filter(row => ['PICKED_UP', 'DROPPED'].includes(row.STATUS)).map(row => String(row.STUDENT_ID)) };
+    pickedUpIds: stops.filter(row => afternoon ? row.STATUS === 'DROPPED' : ['PICKED_UP', 'DROPPED'].includes(row.STATUS)).map(row => String(row.STUDENT_ID)) };
 }
 
 export async function dashboard(db, actor, childId, selectedTrip, freshRoute, requestedType) {
@@ -231,10 +233,9 @@ export async function startDriverRun(db,actor,body,buildRoute,googleKey) {
   expect(Array.isArray(requested)&&JSON.stringify([...requested].map(String).sort())===JSON.stringify(roster.stops.map(s=>s.id).sort()),
     'The student list changed. Refresh and review the updated trip before starting.',409);
   if(type==='AFTERNOON')expect(body.confirmBoarding===true,'Confirm all listed students are on board at school.',409);
-  // The pickup approach begins at the actual driver GPS. Afternoon departure
-  // begins at school, and subsequent replans require an actual recent fix.
-  if(type==='MORNING')expect(freshPreciseLocation(body.location),
-    'Allow accurate location access and retry while safely parked to start pickup.',409);
+  // Both starts require a fresh, accurate device location for live navigation.
+  // The afternoon plan still begins at the registered school, not at a home.
+  expect(freshPreciseLocation(body.location),startLocationError,409);
   const origin=type==='AFTERNOON'?bus.school:{lat:body.location.lat,lng:body.location.lng};
   const planId=randomUUID(), usageKey='run:'+planId;
   let route;
@@ -330,6 +331,8 @@ export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey
   if(fullPlan)expect(trip.STATUS==='PLANNED','Only planned routes can be recalculated for a location change.',409);
   const bus = (await buses(db, trip.BUS_ID))[0];
   expect(bus?.school, 'The bus school location is missing.', 409);
+  const afternoon=trip.TRIP_TYPE==='AFTERNOON';
+  const pendingStatuses=afternoon ? "('PENDING','PICKED_UP')" : "('PENDING')";
   const remaining = await db.rows(`SELECT ts.STUDENT_ID, s.NAME,
       COALESCE(l.LATITUDE, ts.LATITUDE) AS LATITUDE,
       COALESCE(l.LONGITUDE, ts.LONGITUDE) AS LONGITUDE,
@@ -338,13 +341,12 @@ export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey
     LEFT JOIN STUDENT_LOCATIONS l ON l.STUDENT_ID = ts.STUDENT_ID AND l.IS_DEFAULT = 1
     LEFT JOIN BUS_ROUTES r ON r.TRIP_ID=ts.TRIP_ID AND r.VERSION=:version
     LEFT JOIN BUS_ROUTE_STOPS rs ON rs.ROUTE_ID=r.ROUTE_ID AND rs.STUDENT_ID=ts.STUDENT_ID
-    WHERE ts.TRIP_ID = :id AND ts.STATUS = 'PENDING' ORDER BY ${fullPlan?'COALESCE(ts.BASELINE_ORDER,ts.STOP_ORDER)':'rs.STOP_POSITION NULLS LAST, ts.STOP_ORDER'}`, { id: tripId, version:trip.CURRENT_ROUTE_VERSION });
+    WHERE ts.TRIP_ID = :id AND ts.STATUS IN ${pendingStatuses} ORDER BY ${fullPlan?'COALESCE(ts.BASELINE_ORDER,ts.STOP_ORDER)':'rs.STOP_POSITION NULLS LAST, ts.STOP_ORDER'}`, { id: tripId, version:trip.CURRENT_ROUTE_VERSION });
   const stops = remaining.map(row => ({ id: String(row.STUDENT_ID), name: row.NAME, lat: Number(row.LATITUDE),
     lng: Number(row.LONGITUDE), area: row.ADDRESS ?? '' }));
   expect(stops.every(stop => Number.isFinite(stop.lat) && Number.isFinite(stop.lng) &&
     stop.lat >= 29 && stop.lat <= 33.5 && stop.lng >= 34.8 && stop.lng <= 39.4),
     'A remaining student location is outside Jordan. Correct the latitude and longitude before regenerating.', 409);
-  const afternoon=trip.TRIP_TYPE==='AFTERNOON';
   const canDefer=afternoon&&pickedStudentId!=null&&!fullPlan&&stops.length>0;
   let start=null,startSource=null,route;
   // Last home: the run is over at that home, not at school. No routing request.
@@ -387,10 +389,10 @@ export async function regenerateRemainingRoute(db, tripId, buildRoute, googleKey
     await db.execute('UPDATE TRIPS SET BASELINE_DISTANCE_M=:meters, BASELINE_DURATION_S=:seconds WHERE TRIP_ID=:id',{id:tripId,meters:Math.round(route.manual.km*1000),seconds:Math.round(route.manual.minutes*60)});
   }
   // All offsets now refer to the new route origin. Clear obsolete pickup ETAs.
-  await db.execute("UPDATE TRIP_STOPS SET ETA_OFFSET_SECONDS = NULL WHERE TRIP_ID = :trip AND STATUS <> 'PENDING'", { trip: tripId });
+  await db.execute(`UPDATE TRIP_STOPS SET ETA_OFFSET_SECONDS = NULL WHERE TRIP_ID = :trip AND STATUS NOT IN ${pendingStatuses}`, { trip: tripId });
   for (const [index, stop] of route.order.entries()) {
     await db.execute(`UPDATE TRIP_STOPS SET LATITUDE = :lat, LONGITUDE = :lng, ADDRESS = :area, ETA_OFFSET_SECONDS = :eta
-      WHERE TRIP_ID = :trip AND STUDENT_ID = :student AND STATUS = 'PENDING'`,
+      WHERE TRIP_ID = :trip AND STUDENT_ID = :student AND STATUS IN ${pendingStatuses}`,
     { lat: stop.lat, lng: stop.lng, area: stop.area, trip: tripId, student: Number(stop.id),
       eta: route.optimized.arrivalMinutes[index]==null?null:Math.round(route.optimized.arrivalMinutes[index] * 60) });
   }
@@ -428,6 +430,9 @@ export async function monitorTripTraffic(db, actor, body, { monitor, checkRoute,
   if (!plan || plan.TOTAL_DURATION_S==null || !Number.isFinite(Number(plan.AGE_SECONDS)) || !Number.isFinite(Number(plan.TOTAL_DURATION_S))) {
     return { monitor: { status: 'unavailable' } };
   }
+  // A start, pickup, drop-off or road refresh already includes live traffic.
+  // Do not pay for a separate probe until that route is five minutes old.
+  if (Number(plan.AGE_SECONDS)*1000 < TRAFFIC_CHECK_INTERVAL_MS) return { monitor: { status: 'cooldown' } };
   const planReadAt = now();
   const bus = (await buses(db, row.BUS_ID))[0];
   const trip = await loadTrip(db, row, bus);
@@ -546,6 +551,7 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     const pending = await first(db, "SELECT COUNT(*) AS N FROM TRIP_STOPS WHERE TRIP_ID = :id AND STATUS = 'PENDING'",{id});
     expect(Number(pending.N)>0,'No remaining student stops for this trip.',409);
     if (row.TRIP_TYPE==='AFTERNOON') expect(body.confirmBoarding===true,'Confirm the selected students are on board before leaving school.',409);
+    expect(freshPreciseLocation(body.location),startLocationError,409);
     await db.execute(`UPDATE TRIPS SET STATUS = 'IN_PROGRESS', STARTED_AT = LOCALTIMESTAMP,
       TRAFFIC_CHECK_COUNT = 0, TRAFFIC_LAST_CHECK_MS = 0, TRAFFIC_REROUTE_COUNT = 0, TRAFFIC_LAST_REROUTE_MS = 0,
       NAVIGATION_REROUTE_COUNT = 0, NAVIGATION_LAST_REROUTE_MS = 0
@@ -558,18 +564,24 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip first.', 409);
     const student = identifier(body.studentId);
     const stop = await first(db, 'SELECT STATUS FROM TRIP_STOPS WHERE TRIP_ID = :id AND STUDENT_ID = :student', { id, student });
-    expect(stop && ['PENDING', completed].includes(stop.STATUS), 'Stop is unavailable.', 409);
+    const waiting=afternoon?['PENDING','PICKED_UP']:['PENDING'];
+    expect(stop && [...waiting,completed].includes(stop.STATUS), 'Stop is unavailable.', 409);
     if (stop.STATUS === completed) return; // Avoid duplicate API charges on retries.
     await db.execute(`UPDATE TRIP_STOPS SET STATUS = :completed, ACTUAL_TIME = LOCALTIMESTAMP
-      WHERE TRIP_ID = :id AND STUDENT_ID = :student AND STATUS = 'PENDING'`, { id, student, completed });
+      WHERE TRIP_ID = :id AND STUDENT_ID = :student AND STATUS IN ${afternoon?"('PENDING','PICKED_UP')":"('PENDING')"}`, { id, student, completed });
     return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location, student);
   } else if (action === 'reroute') {
     expect(row.STATUS === 'IN_PROGRESS', 'Start the trip before regenerating its route.', 409);
     return regenerateRemainingRoute(db, id, buildRoute, googleKey, body.location);
   } else if (action === 'finish') {
+    // Safe retry if the first Finish response was lost. No second history or audit entry.
+    if(row.STATUS==='COMPLETED')return {alreadyCompleted:true};
     expect(row.STATUS === 'IN_PROGRESS', 'Only an active trip can finish.', 409);
-    if (row.TRIP_TYPE==='AFTERNOON') expect(!await first(db,"SELECT STUDENT_ID FROM TRIP_STOPS WHERE TRIP_ID=:id AND STATUS='PENDING' FETCH FIRST 1 ROW ONLY",{id}), 'Confirm all home drop-offs before finishing.',409);
-    await db.execute("UPDATE TRIP_STOPS SET STATUS = CASE STATUS WHEN 'PICKED_UP' THEN 'DROPPED' ELSE 'ABSENT' END WHERE TRIP_ID = :id AND STATUS IN ('PENDING', 'PICKED_UP')", { id });
+    if (row.TRIP_TYPE==='AFTERNOON') {
+      expect(!await first(db,"SELECT STUDENT_ID FROM TRIP_STOPS WHERE TRIP_ID=:id AND STATUS NOT IN ('DROPPED','ABSENT') FETCH FIRST 1 ROW ONLY",{id}), 'Confirm all home drop-offs before finishing.',409);
+    } else {
+      await db.execute("UPDATE TRIP_STOPS SET STATUS = CASE STATUS WHEN 'PICKED_UP' THEN 'DROPPED' ELSE 'ABSENT' END WHERE TRIP_ID = :id AND STATUS IN ('PENDING', 'PICKED_UP')", { id });
+    }
     await db.execute("UPDATE BUS_ROUTES SET STATUS = 'COMPLETED' WHERE TRIP_ID = :id AND STATUS = 'ACTIVE'", { id });
     await db.execute("UPDATE TRIPS SET STATUS = 'COMPLETED', FINISHED_AT = LOCALTIMESTAMP WHERE TRIP_ID = :id", { id });
     await archiveParentHistory(db,id);

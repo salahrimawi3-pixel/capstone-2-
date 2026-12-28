@@ -39,10 +39,13 @@ assert.equal(evaluateTraffic({durationSeconds:950,staticSeconds:600}, 900, 300).
 assert.equal(evaluateTraffic({durationSeconds:950,staticSeconds:900}, 900, 300).shouldReroute, false);
 assert.equal(evaluateTraffic({durationSeconds:600,staticSeconds:350}, 900, 300).shouldReroute, false, 'congestion already reflected in original ETA');
 
+assert.equal(TRAFFIC_CHECK_INTERVAL_MS,300_000);
 const guard = createTrafficMonitor();
 const first = guard.begin('trip:run1', 1000);
 assert.equal(first.status, 'allowed');
 assert.equal(guard.begin('trip:run1', 1001).status, 'cooldown');
+assert.equal(guard.begin('trip:run1', 1000 + 120_000).status,'cooldown');
+assert.equal(guard.begin('trip:run1', 1000 + 299_999).status,'cooldown');
 assert.equal(guard.reserveReroute(first.run, 1000), true);
 assert.equal(guard.reserveReroute(first.run, 1001), false);
 for (let i = 1; i < MAX_AUTOMATIC_CHECKS; i++) assert.equal(guard.begin('trip:run1', 1000 + i * TRAFFIC_CHECK_INTERVAL_MS).status, 'allowed');

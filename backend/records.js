@@ -148,7 +148,12 @@ export async function removeSchool(db,id) {
 
 export async function addBus(db, body) {
   const plate = text(body.plate, 'Plate', 20);
-  const school = identifier(body.schoolId);
+  // A new bus belongs to the single active configured school. Never silently
+  // choose between multiple legacy school records or create a new school.
+  const configured=await schools(db);
+  expect(configured.length===1,'Exactly one active school must be configured before registering buses.',409);
+  const school=identifier(configured[0].id);
+  if(body.schoolId!=null&&body.schoolId!=='')expect(identifier(body.schoolId)===school,'This deployment uses the configured school.',409);
   const cap = Number(body.cap);
   expect(Number.isInteger(cap) && cap >= 1 && cap <= 999, 'Capacity must be between 1 and 999.');
   expect(await first(db, 'SELECT SCHOOL_ID FROM SCHOOLS WHERE SCHOOL_ID = :school AND IS_ACTIVE = 1 FOR UPDATE', { school }), 'School not found.', 404);
@@ -183,15 +188,12 @@ export async function updateBus(db, id, body) {
   const current = await first(db, 'SELECT * FROM BUSES WHERE BUS_ID = :id AND IS_ACTIVE = 1 FOR UPDATE', { id });
   expect(current, 'Bus not found.', 404);
   const plate = text(body.plate, 'Plate', 20);
-  const school = identifier(body.schoolId);
+  const school = identifier(current.SCHOOL_ID);
+  if(body.schoolId!=null&&body.schoolId!=='')expect(identifier(body.schoolId)===school,'Changing a bus to another school is not supported.',409);
   const cap = Number(body.cap);
   expect(Number.isInteger(cap) && cap >= 1 && cap <= 999, 'Capacity must be between 1 and 999.');
   expect(await first(db, 'SELECT SCHOOL_ID FROM SCHOOLS WHERE SCHOOL_ID = :school AND IS_ACTIVE = 1 FOR UPDATE', { school }), 'School not found.', 404);
-  if (Number(current.SCHOOL_ID) !== school || Number(current.CAPACITY) !== cap) await noOpenBusTrip(db, id);
-  if (Number(current.SCHOOL_ID) !== school) {
-    expect(!await first(db, 'SELECT STUDENT_ID FROM STUDENTS WHERE BUS_ID = :id AND IS_ACTIVE = 1 FETCH FIRST 1 ROW ONLY', { id }),
-      'Reassign students before changing the bus school.', 409);
-  }
+  if (Number(current.CAPACITY) !== cap) await noOpenBusTrip(db, id);
   const driver = body.driverId === undefined ? current.DRIVER_ID : await availableDriver(db, body.driverId, id);
   if ((driver ?? null) !== (current.DRIVER_ID ?? null)) {
     expect(!await first(db, "SELECT TRIP_ID FROM TRIPS WHERE BUS_ID = :id AND STATUS = 'IN_PROGRESS' FETCH FIRST 1 ROW ONLY", { id }), 'Finish the active trip before changing its driver.', 409);

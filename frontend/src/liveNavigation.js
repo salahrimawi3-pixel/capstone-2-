@@ -10,6 +10,11 @@ export function isFreshLocation(location, now = Date.now()) {
     now - location.timestamp <= maxLiveAgeMs);
 }
 
+// The same fresh 100 m fix is required before either live trip mode starts.
+export function isPreciseLocation(location, now = Date.now()) {
+  return isFreshLocation(location, now) && location.accuracy <= 100;
+}
+
 export function remainingStudents(route, pickedUpIds) {
   return (route.remainingOrder ?? route.order).filter(stop => !pickedUpIds.includes(stop.id));
 }

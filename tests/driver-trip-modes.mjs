@@ -83,6 +83,13 @@ await reportAbsence(db,parent,{childId:'2',date:day},()=>{throw new Error('There
 assert.deepEqual((await options())[0].students.map(s=>s.id),['1','3']);
 await assert.rejects(startDriverRun(db,driver,await body('MORNING'),builder,'test'),/location access/);
 await assert.rejects(startDriverRun(db,driver,await body('AFTERNOON'),builder,'test'),/on board/);
+// Both modes reject missing, inaccurate, out-of-area and stale GPS before any route request.
+for(const type of ['MORNING','AFTERNOON']){
+  for(const location of [null,{...loc(),accuracy:101},{...loc(),timestamp:Date.now()-31000},{...loc(),lat:0}]){
+    await assert.rejects(transaction(async()=>startDriverRun(db,driver,await body(type,{confirmBoarding:true,location}),builder,'test')),/Allow accurate location access/);
+  }
+}
+assert.equal(sqlite.prepare('SELECT COUNT(*) AS N FROM TRIPS').get().N,0);
 await assert.rejects(startDriverRun(db,driver,{tripType:'MORNING',studentIds:['1','2','3'],location:loc()},builder,'test'),/student list changed/);
 assert.equal(calls.length,0);
 const firstPickup=await start('MORNING');
@@ -111,6 +118,15 @@ assert.equal(calls.at(-1).origin.n,'School');
 view=await trip(pm.id);
 assert.equal(view.route.endsAtSchool,false);
 assert.equal(view.route.path.at(-1).id,view.route.remainingOrder.at(-1).id);
+await assert.rejects(update(pm.id,'finish'),/all home drop-offs/);
+assert.equal(getStatus(pm.id),'IN_PROGRESS');
+// Previous versions may have marked an onboard afternoon student PICKED_UP.
+// They must still be delivered, not silently converted to DROPPED by Finish.
+const legacy=view.route.remainingOrder.at(-1).id;
+sqlite.prepare("UPDATE TRIP_STOPS SET STATUS='PICKED_UP' WHERE TRIP_ID=? AND STUDENT_ID=?").run(pm.id,Number(legacy));
+view=await trip(pm.id);
+assert.ok(view.route.remainingOrder.some(s=>s.id===legacy));
+assert.ok(!view.pickedUpIds.includes(legacy));
 await assert.rejects(update(pm.id,'finish'),/all home drop-offs/);
 const target=view.route.remainingOrder[0].id;
 const count=calls.length;
@@ -141,6 +157,11 @@ assert.equal(finalView.status,'active');assert.equal(finalView.route.remainingOr
 assert.deepEqual(finalView.route.path,[],'Do not return to school after last home');
 await update(pm.id,'finish');
 assert.equal(getStatus(pm.id),'COMPLETED');
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS N FROM TRIP_STOPS WHERE TRIP_ID=? AND STATUS NOT IN ('DROPPED','ABSENT')").get(pm.id).N,0);
+const archived=sqlite.prepare('SELECT COUNT(*) AS N FROM PARENT_TRIP_HISTORY WHERE TRIP_ID=?').get(pm.id).N;
+assert.deepEqual(await update(pm.id,'finish'),{alreadyCompleted:true});
+assert.equal(sqlite.prepare('SELECT COUNT(*) AS N FROM PARENT_TRIP_HISTORY WHERE TRIP_ID=?').get(pm.id).N,archived);
+assert.equal(calls.length,before,'Last stop and repeated Finish do not call Google');
 const pm2=await start('AFTERNOON');
 assert.notEqual(pm2.id,pm.id);
 assert.equal((await trip(pm2.id)).pickedUpIds.length,0);

@@ -3,14 +3,14 @@ import { api, isDemo } from './api.js';
 import { SCHOOL } from './data.js';
 import { DirectionsLink, DriverRouteMap } from './DriverRouteMap.jsx';
 import { RouteMap } from './RouteMap.jsx';
-import { nextPickup, isFreshLocation, remainingStudents as pendingStudents } from './liveNavigation.js';
+import { nextPickup, isFreshLocation, isPreciseLocation, remainingStudents as pendingStudents } from './liveNavigation.js';
 import { useFleetPublisher } from './useFleetPublisher.js';
 import { useLiveDriverLocation } from './useLiveDriverLocation.js';
 import { Button, Modal, Stop, km, mins } from './ui.jsx';
 import { Icon } from './Brand.jsx';
 
 const statuses = { idle: 'Not started', active: 'In progress', done: 'Finished' };
-const checkIntervalMs = 120_000; // Matches the backend rate limit.
+const checkIntervalMs = 300_000; // Matches the backend rate limit.
 const monitorMessages = {
   checked: 'Current stop order retained.',
   route_refreshed: 'Traffic delay detected. Road refreshed; stop order retained.',
@@ -103,7 +103,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const tripId = trip?.id;
   const routeVersion = trip?.route?.version;
   const tripStatus = trip?.status;
-  const remainingCount=trip?.route?pendingStudents(trip.route,trip.pickedUpIds??[]).length:0;
+  // Afternoon completion uses the actual roster, not whether the map has a leg.
+  const remainingCount=trip?.route?(afternoon?trip.route.order.filter(s=>!(trip.pickedUpIds??[]).includes(s.id)):pendingStudents(trip.route,trip.pickedUpIds??[])).length:0;
   const guidancePending=Boolean(trip?.route?.guidancePending);
   const navigating = !isDemo && Boolean(driver && bus && trip?.route) && tripStatus === 'active' && (!afternoon || remainingCount>0);
   const gps = useLiveDriverLocation(tripId, navigating);
@@ -182,8 +183,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     if(working.current)return;
     working.current=true;operationEpoch.current++;setBusy(true);setError('');
     try{
-      const location=choice.type==='MORNING'?await currentDriverLocation():undefined;
-      if(choice.type==='MORNING'&&(!isFreshLocation(location)||location.accuracy>100))
+      const location=await currentDriverLocation();
+      if(!isPreciseLocation(location))
         throw new Error('Allow accurate location access and retry while safely parked.');
       onSaved(await api.startDriverRun(choice.type,choice.students.map(s=>s.id),location,confirmBoarding));
       setTrafficCheck(null);setMonitorEnabled(true);notify('Trip started');
@@ -200,8 +201,9 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const endsAtSchool = route.endsAtSchool !== false;
   const school = route.school ?? SCHOOL;
   const count = route.order.filter(({ id }) => pickedUpIds.includes(id)).length;
-  const remainingStudents = pendingStudents(route,pickedUpIds);
-  const next = nextPickup(route, pickedUpIds);
+  const remainingStudents = afternoon?route.order.filter(s=>!pickedUpIds.includes(s.id)):pendingStudents(route,pickedUpIds);
+  const next = afternoon?remainingStudents[0]:nextPickup(route, pickedUpIds);
+  const canFinishDropoff=afternoon&&remainingStudents.length===0;
   const nextIndex = route.order.findIndex(({ id }) => id === next?.id);
   const nextTarget = next ?? (endsAtSchool ? school : undefined);
 
@@ -223,6 +225,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
 
   async function update(action, studentId) {
     if (working.current) return;
+    if(action==='finish'&&afternoon&&!canFinishDropoff){setError('Confirm all home drop-offs before finishing.');return;}
     working.current = true;operationEpoch.current++;
     setBusy(true);
     setError('');
@@ -235,7 +238,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
       if(afternoon&&action==='dropoff'){
         const fix=gps.latest.current;
         if(remainingStudents.length>1&&isFreshLocation(fix)&&fix.accuracy<=100)location=fix;
-      }else if(needsLocation)location=await recentLocation(afternoon);
+      }else if(needsLocation)location=await recentLocation(afternoon||action==='start');
+      if(!isDemo&&action==='start'&&!isPreciseLocation(location))throw new Error('Allow accurate location access and retry while safely parked.');
       const updated=await api.updateTrip(action, studentId, trip.id, location, afternoon && boarding);
       onSaved(updated);
       setTrafficCheck(null);
@@ -259,14 +263,14 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     }
   }
 
-  if(!isDemo&&status==='active'&&afternoon&&!next)return <div className="centered driver">
+  if(!isDemo&&status==='active'&&canFinishDropoff)return <div className="centered driver">
     <div className="row"><h2>Drop-off complete</h2><Button disabled={busy} onClick={reload}>Refresh trip</Button></div>
     <div className="card driver-run-completion">
       <span className="driver-mode-icon"><Icon name="home" size={30}/></span>
-      <h3>All home drop-offs confirmed</h3>
-      <p className="mu">{count} students dropped off. Finish this run to return to the trip choices.</p>
+      <h3>All {count} students dropped off</h3>
+      <p className="mu">All home drop-offs are confirmed. Finish the trip to return to the pickup and drop-off choices.</p>
       {error&&<p className="error" role="alert">{error}</p>}
-      <Button className="full" variant="pri" disabled={busy} onClick={()=>update('finish')}>{busy?'Saving…':'Finish trip'}</Button>
+      <Button className="full" variant="pri" disabled={busy} onClick={()=>update('finish')} autoFocus>{busy?'Finishing…':'Finish trip'}</Button>
     </div>
   </div>;
 
@@ -344,7 +348,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           </ol> : <p className="mu">{afternoon?'All home drop-offs confirmed.':'All students picked up. Continue to school.'}</p>}
         </section>}
         {!isDemo&&status==='active'&&afternoon&&<div className="dropoff-finish-control">
-          <Button className="full" variant="pri" disabled={busy||remainingStudents.length>0} onClick={()=>update('finish')}>Finish trip</Button>
+          <Button className="full" variant="pri" disabled={busy||!canFinishDropoff} onClick={()=>update('finish')}>Finish trip</Button>
           {remainingStudents.length>0&&<small className="mu">Available after all {remainingStudents.length} remaining home drop-offs are confirmed.</small>}
         </div>}
         {!isDemo && navigating && !guidancePending && (
@@ -353,7 +357,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
               <input type="checkbox" checked={monitorEnabled} disabled={busy} onChange={event => setMonitorEnabled(event.target.checked)} />
               Automatic traffic monitoring
             </label>
-            <details className="route-details"><summary>Monitoring details</summary><p>Checks traffic every two minutes while open. Significant delays can reoptimize the remaining order within the matrix allowance.</p></details>
+            <details className="route-details"><summary>Monitoring details</summary><p>Checks traffic five minutes after the latest route update, then every five minutes while this page is active. Stop confirmations already refresh traffic-aware roads without an extra check. Significant delays can reoptimize the remaining order within the matrix allowance.</p></details>
             <p className="mu" role="status">{trafficCheck ? monitorMessages[trafficCheck.status] || 'Traffic check complete.' : monitorEnabled ? 'Waiting for the next traffic check.' : 'Automatic monitoring is off.'}</p>
             {trafficCheck?.checkedAt && (
               <p className="mu map-legend">
@@ -398,7 +402,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             </Button>
           </p>
         )}
-        {status === 'active' && (afternoon ? !next : (!navigating || next)) && (
+        {status === 'active' && (afternoon ? isDemo && canFinishDropoff : (!navigating || next)) && (
           <p>
             <Button
               variant={navigating ? '' : 'pri'}

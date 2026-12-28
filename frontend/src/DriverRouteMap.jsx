@@ -266,6 +266,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
 
   useEffect(() => {
     if (!fullscreen) return;
+    const fullscreenNode=panel.current;
     const oldOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     exitButton.current?.focus();
@@ -292,7 +293,7 @@ function GoogleRouteMap({ route, focusedId, navigation = false, nextTarget, live
       document.body.style.overflow = oldOverflow;
       document.removeEventListener('fullscreenchange', changed);
       document.removeEventListener('keydown', keyboard);
-      if (document.fullscreenElement === panel.current) document.exitFullscreen?.().catch(() => {});
+      if (fullscreenNode && document.fullscreenElement === fullscreenNode) document.exitFullscreen?.().catch(() => {});
       nativeFullscreen.current = false;
     };
   }, [fullscreen]);

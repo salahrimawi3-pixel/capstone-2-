@@ -106,7 +106,8 @@ try {
   let { trip } = await api.dashboard();
   assert.equal(trip.route.version, 2);
   assert.deepEqual(trip.route.order.map(stop => stop.id), route.order.map(stop => stop.id));
-  await api.updateTrip('start', null, trip.id);
+  await assert.rejects(api.updateTrip('start', null, trip.id), /Allow accurate location access/);
+  await api.updateTrip('start', null, trip.id,{lat:31.95,lng:35.90,accuracy:10,timestamp:Date.now()});
   await api.updateTrip('pickup', '1', trip.id);
   await api.updateTrip('pickup', '1', trip.id);
   await login('parent1@test.com', 'parent');

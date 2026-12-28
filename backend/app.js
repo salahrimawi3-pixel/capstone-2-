@@ -2,7 +2,7 @@ import express from 'express';
 import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
-import { addBus, updateBus, removeBus, saveSchool, removeSchool, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
+import { addBus, updateBus, removeBus, removeStudent, saveAccount, removeAccount, expect, first, identifier, saveStudent, text } from './records.js';
 import { ammanDay, dashboard, planInputs, savePlan, startDriverRun, updateTrip, monitorTripTraffic, reserveNavigationReroute, navigationReservationCurrent, readAdminTrip, cancelAdminTrip, regenerateRemainingRoute, validDriverLocation } from './trips.js';
 import { buildRoute as calculateRoute, checkOrderedRouteTraffic as probeTraffic, refreshNavigationLeg } from './routing.js';
 import { createRoutingBudget, RoutingBudgetError } from './routingBudget.js';
@@ -141,9 +141,8 @@ export function createApp(db, config) {
   api.post('/students', admin, adminUpdate('Student',(tx, req) => saveStudent(tx, null, req.body)));
   api.patch('/students/:id', admin, adminUpdate('Student',(tx, req) => saveStudent(tx, identifier(req.params.id), req.body)));
   api.delete('/students/:id', admin, adminUpdate('Student',(tx, req) => removeStudent(tx, identifier(req.params.id))));
-  api.post('/schools', admin, adminUpdate('School',(tx, req) => saveSchool(tx, null, req.body)));
-  api.patch('/schools/:id', admin, adminUpdate('School',(tx, req) => saveSchool(tx, identifier(req.params.id), req.body)));
-  api.delete('/schools/:id', admin, adminUpdate('School',(tx, req) => removeSchool(tx, identifier(req.params.id))));
+  // This deployment uses one configured school. Retain its database record
+  // and foreign keys; school creation/deletion is not an administrator feature.
   api.post('/buses', admin, adminUpdate('Bus',(tx, req) => addBus(tx, req.body)));
   api.patch('/buses/:id', admin, adminUpdate('Bus',(tx, req) => updateBus(tx, identifier(req.params.id), req.body)));
   api.delete('/buses/:id', admin, adminUpdate('Bus',(tx, req) => removeBus(tx, identifier(req.params.id))));
@@ -286,7 +285,7 @@ export function createApp(db, config) {
       const {action,tripId,studentId}=req.body;
       const actions={start:'TRIP_STARTED',pickup:'STUDENT_PICKED_UP',dropoff:'STUDENT_DROPPED_OFF',reroute:'ROUTE_REFRESHED',finish:'TRIP_COMPLETED',reset:'TRIP_RESET'};
       // A repeated pickup/drop-off returns no fresh route and must not count twice.
-      if(!['pickup','dropoff'].includes(action)||freshRoute)await recordAudit(tx,req.actor,{
+      if(!freshRoute?.alreadyCompleted&&(!['pickup','dropoff'].includes(action)||freshRoute))await recordAudit(tx,req.actor,{
         category:action==='reroute'?'Routing':'Trips',action:actions[action],target:'Trip',id:identifier(tripId),
         details:{...(['pickup','dropoff'].includes(action)?{studentId:identifier(studentId)}:{}),...(freshRoute?.version?{routeVersion:freshRoute.version}:{})}
       });

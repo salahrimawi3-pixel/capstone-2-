@@ -26,10 +26,8 @@ const columns = {
     ['ID', 'id'],
     ['Plate', 'plate'],
     ['Capacity', 'cap'],
-    ['School', 'start'],
     ['Driver','driverName'],
   ],
-  schools: [['ID','id'],['School','name'],['Address','address'],['Start','startTime'],['End','endTime']],
   parents: [['ID', 'id'], ['Name', 'name'], ['Email', 'email'], ['Phone', 'phone'], ['Linked students', 'children']],
   history: [
     ['ID', 'id'],
@@ -88,16 +86,15 @@ function BusOptions({ buses }) {
   return buses.map(({ id }) => <option key={id}>{id}</option>);
 }
 
-function RecordForm({ editor, buses, schools, drivers, parents, onClose, onSaved, notify }) {
+function RecordForm({ editor, buses, drivers, parents, onClose, onSaved, notify }) {
   const { type, row, deleting } = editor;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const student = type === 'students';
   const driver = type === 'drivers';
   const parent = type === 'parents';
-  const school = type === 'schools';
   const account = driver || parent;
-  const singular = student ? 'student' : driver ? 'driver' : parent ? 'parent' : school?'school':'bus';
+  const singular = student ? 'student' : driver ? 'driver' : parent ? 'parent' : 'bus';
   const title = `${deleting ? 'Delete' : row ? 'Edit' : 'Add'} ${singular}`;
   async function submit(event) {
     event.preventDefault();
@@ -119,10 +116,8 @@ function RecordForm({ editor, buses, schools, drivers, parents, onClose, onSaved
       } else if (account) {
         const body = { id: row?.id, name: value('name'), email: value('email'), phone: value('phone'), password: form.get('password') };
         result = driver ? await api.saveDriver({ ...body, bus: value('bus') }) : await api.saveParent(body);
-      } else if(school) {
-        result=await api.saveSchool({id:row?.id,name:value('name'),address:value('address'),lat:Number(value('lat')),lng:Number(value('lng')),startTime:value('startTime'),endTime:value('endTime')});
       } else {
-        result = await api.saveBus({ id: row?.id, plate: value('plate'), cap: Number(value('cap')), schoolId: value('schoolId'), driverId:value('driverId') });
+        result = await api.saveBus({ id: row?.id, plate: value('plate'), cap: Number(value('cap')), driverId:value('driverId') });
       }
       onSaved(result);
       onClose();
@@ -132,8 +127,8 @@ function RecordForm({ editor, buses, schools, drivers, parents, onClose, onSaved
   return <Modal title={title} onClose={onClose} busy={busy}>
     <form onSubmit={submit}>
       {deleting ? <p className="mu">Remove {row.name ?? row.plate} ({row.id})? Existing trip history will be retained. Records linked to planned or active trips may need to be reassigned first.</p> : <>
-        <label htmlFor="record-name">{school?'School name':account || student ? 'Full name' : 'Plate number'}</label>
-        <input id="record-name" name={account || student || school ? 'name' : 'plate'} defaultValue={row?.name ?? row?.plate ?? ''} required />
+        <label htmlFor="record-name">{account || student ? 'Full name' : 'Plate number'}</label>
+        <input id="record-name" name={account || student ? 'name' : 'plate'} defaultValue={row?.name ?? row?.plate ?? ''} required />
         {student && <>
           <label htmlFor="record-area">Pickup location</label>
           {isDemo ? <>
@@ -177,20 +172,7 @@ function RecordForm({ editor, buses, schools, drivers, parents, onClose, onSaved
             <BusOptions buses={driver && !isDemo ? buses.filter(bus => bus.driverId == null || bus.id === row?.bus) : buses} />
           </select>
         </>}
-        {school && <>
-          <label htmlFor="school-address">Address</label><input id="school-address" name="address" defaultValue={row?.address??''} required maxLength={250}/>
-          <label htmlFor="school-lat">Latitude</label><input id="school-lat" name="lat" type="number" step="any" min="29" max="33.5" defaultValue={row?.lat} required/>
-          <label htmlFor="school-lng">Longitude</label><input id="school-lng" name="lng" type="number" step="any" min="34.8" max="39.4" defaultValue={row?.lng} required/>
-          <label htmlFor="school-start">School starts</label><input id="school-start" name="startTime" type="time" defaultValue={row?.startTime??'07:30'} required/>
-          <label htmlFor="school-end">School ends</label><input id="school-end" name="endTime" type="time" defaultValue={row?.endTime??'14:00'} required/>
-        </>}
-        {!student && !account && !school && <>
-          {!isDemo && <>
-            <label htmlFor="bus-school">School</label>
-            <select id="bus-school" name="schoolId" defaultValue={row?.schoolId ?? schools[0]?.id ?? ''} required>
-              {schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}
-            </select>
-          </>}
+        {!student && !account && <>
           <label htmlFor="bus-driver">Assigned driver</label>
           <select id="bus-driver" name="driverId" defaultValue={String(row?.driverId??'')}>
             <option value="">Unassigned</option>
@@ -215,10 +197,10 @@ export function Records({ type, data, onSaved, notify }) {
   const student = type === 'students';
   const title = type[0].toUpperCase() + type.slice(1);
   const rows = (data[type] ?? []).map(row=>type==='buses'?{...row,driverName:data.drivers.find(d=>String(d.id)===String(row.driverId))?.name??'Unassigned'}:row).filter(row => [row.id, row.name, row.plate, row.area, row.email, row.phone, row.children, row.bus,row.address,row.driverName,row.start].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
-  const blocked = (type==='buses'&&!isDemo&&!(data.schools??[]).length) || student && (!data.buses.length || (!isDemo && !(data.parents ?? []).length));
+  const blocked = (type==='buses'&&!isDemo&&(data.schools??[]).length!==1) || student && (!data.buses.length || (!isDemo && !(data.parents ?? []).length));
   return <>
     <div className="row"><h2>{title}</h2><Button variant="pri" onClick={() => setEditor({ type })} disabled={blocked}>+ Add {type === 'buses' ? 'bus' : type.slice(0, -1)}</Button></div>
-    {blocked && <p className="mu">{type==='buses'?'Add a school before registering a bus.':'Add a bus and a parent account before registering a student.'}</p>}
+    {blocked && <p className="mu">{type==='buses'?'Ask the system administrator to configure exactly one active school before registering buses.':'Add a bus and a parent account before registering a student.'}</p>}
     <p><input aria-label={`Search ${type}`} className="record-search" placeholder={`Search ${type}`} value={query} onChange={event => setQuery(event.target.value)} /></p>
     <div className="card sc">
       {rows.length ? <Table columns={columns[type]} rows={rows} actions={row => <div className="actions">
@@ -226,7 +208,7 @@ export function Records({ type, data, onSaved, notify }) {
         <Button variant="sm dng" onClick={() => setEditor({ type, row, deleting: true })}>Delete</Button>
       </div>} /> : <p className="mu">No {type} match your search.</p>}
     </div>
-    {editor && <RecordForm editor={editor} buses={data.buses} schools={data.schools ?? []} drivers={data.drivers??[]} parents={data.parents ?? []}
+    {editor && <RecordForm editor={editor} buses={data.buses} drivers={data.drivers??[]} parents={data.parents ?? []}
       onClose={() => setEditor(null)} onSaved={onSaved} notify={notify} />}
   </>;
 }
