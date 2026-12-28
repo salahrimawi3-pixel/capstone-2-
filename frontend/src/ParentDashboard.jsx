@@ -112,13 +112,13 @@ export function ParentDashboard({data:initial,account}) {
   const tracking=age<=45000?'live':age<=300000?'stale':'unavailable';
   const location=age<=300000?position:null;
   const absence=details?.absences?.some(a=>a.date===data.today);
-  const state=absence&&(!trip||trip.date===data.today)?'Absence reported':trip?.status==='idle'?'Trip not started':(afternoon?({PENDING:'On board · heading home',PICKED_UP:'On board · heading home',DROPPED:'Arrived at home',ABSENT:'Not on board'})[details?.stopStatus]:stateLabel[details?.stopStatus])??'No trip assigned';
+  const state=absence&&(!trip||trip.date===data.today)?'Absence reported':trip?.status==='idle'?'Trip not started':(afternoon?({PENDING:'On board · heading home',PICKED_UP:'On board · heading home',DROPPED:'Arrived at home',ABSENT:'Not on board',NOT_DROPPED:'Drop-off not confirmed'})[details?.stopStatus]:stateLabel[details?.stopStatus])??'No trip assigned';
   const etaAt=details?.etaAt;
   const eta=etaAt&&elapsed<60000&&etaAt>now?Math.ceil((etaAt-now)/60000):null;
   const pickup=details?.pickup??child;
   const maxDate=new Date(Date.parse(data.today)+30*86400000).toISOString().slice(0,10);
   const already=details?.absences?.some(a=>a.date===absenceDate);
-  const blocked=absenceDate===trip?.date&&(['PICKED_UP','DROPPED','ABSENT'].includes(details?.stopStatus)||(afternoon&&trip?.status==='active'));
+  const blocked=absenceDate===trip?.date&&(['PICKED_UP','DROPPED','ABSENT','NOT_DROPPED'].includes(details?.stopStatus)||(afternoon&&trip?.status==='active'));
   async function sendAbsence(){
     busyRef.current=true;setBusy(true);setError('');
     try{const result=await api.reportAbsence(child.id,absenceDate);setNotice(result.status==='route_updated'?'Absence reported. The route has been recalculated.':'Absence recorded. The school can see the report.');setModal(null);busyRef.current=false;forceRefresh.current?.();}
@@ -155,8 +155,8 @@ export function ParentDashboard({data:initial,account}) {
         <div className="card"><span className="mu">Stops before {afternoon?'drop-off':'pickup'}</span><div className="big">{details?.stopsBefore??'—'}</div></div>
       </div>
       <section className="card"><div className="row"><h3>Bus location</h3><span className={'tag '+(tracking==='live'?'ok':'sim')}>{tracking==='live'?'Live GPS':tracking==='stale'?'Last known GPS':'No recent GPS'}</span></div>
-        {Number.isFinite(pickup.lat)&&Number.isFinite(pickup.lng)&&<ParentMap key={child.id+'-'+(trip?.id??'none')} child={child} pickup={pickup} school={bus?.school} location={location} tracking={tracking} tripId={trip?.id}/>}
-        <p className="mu map-legend">{location?'Updated '+clock(location.timestamp)+' · ±'+Math.round(location.accuracy)+' m':'Waiting for the driver’s location.'} {eta==null&&trip?.status==='active'?'Waiting for a route estimate.':''}</p>
+        {Number.isFinite(pickup.lat)&&Number.isFinite(pickup.lng)&&<ParentMap key={child.id+'-'+(trip?.id??'none')} child={child} pickup={pickup} school={trip?.route?.school??bus?.school} location={location} tracking={tracking} tripId={trip?.id}/>}
+        <p className="mu map-legend">{location?'Updated '+clock(location.timestamp)+' · ±'+Math.round(location.accuracy)+' m':trip?.status==='done'?'Trip ended; live tracking is off.':'Waiting for the driver’s location.'} {eta==null&&trip?.status==='active'?'Waiting for a route estimate.':''}</p>
         <details className="route-details"><summary>Tracking details</summary><p>Refreshes every 15 seconds while open. Last response {clock(fresh)}. Other students’ locations are private.</p></details>
       </section>
       <div className="grid g2">
@@ -173,7 +173,7 @@ export function ParentDashboard({data:initial,account}) {
         <div role="status">{notifications.length?[...notifications].reverse().map(n=><div key={n.id} className="parent-notification"><b>{n.message}</b><span className="mu">{when(n.time)}</span></div>):<p className="mu">No trip alerts yet.</p>}</div>
       </section>
     </>}
-    {tab==='history'&&<section className="card sc"><h3>Trip history for {child.name}</h3><p className="mu">Recorded boarding and destination arrival times (Jordan time).</p>{history===null?<p>Loading…</p>:history.length?<Table columns={[['Date','date'],['Trip type','typeText'],['Bus','plate'],['Status','statusText'],['Boarding','pickupText'],['Arrival','arrivalText']]} rows={history.map(h=>({...h,typeText:h.type==='AFTERNOON'?'Afternoon':h.type==='MORNING'?'Morning':'Full day',statusText:({DROPPED:h.type==='AFTERNOON'?'Arrived at home':'Arrived at school',ABSENT:'Absent / missed',REPORTED_ABSENT:'Reported absent',PICKED_UP:'Picked up'})[h.status]??h.status,pickupText:when(h.pickup),arrivalText:when(h.arrival)}))}/>:<p>No completed trips yet.</p>}</section>}
+    {tab==='history'&&<section className="card sc"><h3>Trip history for {child.name}</h3><p className="mu">Recorded boarding and destination arrival times (Jordan time).</p>{history===null?<p>Loading…</p>:history.length?<Table columns={[['Date','date'],['Trip type','typeText'],['Bus','plate'],['Status','statusText'],['Boarding','pickupText'],['Arrival','arrivalText']]} rows={history.map(h=>({...h,typeText:h.type==='AFTERNOON'?'Afternoon':h.type==='MORNING'?'Morning':'Full day',statusText:({DROPPED:h.type==='AFTERNOON'?'Arrived at home':'Arrived at school',ABSENT:'Absent / missed',REPORTED_ABSENT:'Reported absent',PICKED_UP:'Picked up',NOT_DROPPED:'Drop-off not confirmed'})[h.status]??h.status,pickupText:when(h.pickup),arrivalText:when(h.arrival)}))}/>:<p>No completed trips yet.</p>}</section>}
     {tab==='requests'&&<section className="card"><div className="row"><h3>Requests for {child.name}</h3><div className="actions"><Button onClick={()=>setModal('ISSUE')}>Report issue</Button><Button variant="pri" onClick={()=>setModal('LOCATION')}>Change pickup location</Button></div></div>
       {requests===null?<p>Loading…</p>:requests.length?requests.map(r=><div className="parent-request-item" key={r.id}><div className="row"><b>{requestLabel[r.kind]}</b><span className="tag">{r.status}</span></div><p>{r.message}</p>{r.address&&<p className="mu">{r.address}</p>}<p className="mu">{when(r.created)}</p>{r.note&&<p><b>School response:</b> {r.note}</p>}</div>):<p>No requests submitted.</p>}</section>}
     {modal==='absence'&&<Modal title="Confirm absence" busy={busy} onClose={()=>setModal(null)}><p>{child.name} will not use either school bus trip on {absenceDate}. This affects both trips. You can undo a future absence before its scheduled day.</p>{error&&<p className="error">{error}</p>}<div className="row modal-actions"><Button disabled={busy} onClick={()=>setModal(null)}>Cancel</Button><Button variant="pri" disabled={busy} onClick={sendAbsence}>{busy?'Reporting…':'Confirm absence'}</Button></div></Modal>}

@@ -19,12 +19,14 @@ export const AUTH_EXPIRED_EVENT='smartroute:auth-expired';
 let authGeneration=0;
 export const usesOptimizer = isDemo && usesRouteEngine;
 
-async function request(path, { method = 'GET', body } = {}) {
+async function request(path, { method = 'GET', body, timeoutMs } = {}) {
   const generation=authGeneration;
   let response;
+  const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
   try {
     response = await fetch(baseUrl + path, {
       method,
+      ...(signal?{signal}:{}),
       credentials: 'include',
       headers: {
         Accept: 'application/json',
@@ -33,9 +35,11 @@ async function request(path, { method = 'GET', body } = {}) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
+    if(signal?.aborted)throw new Error('Request timed out. Refresh the trip before retrying.');
     throw new Error('Could not reach the app API. Check that the Node server is running and the API URL is correct.');
   }
   const data = response.status === 204 ? null : await response.json().catch(() => null);
+  if(signal?.aborted)throw new Error('Request timed out. Refresh the trip before retrying.');
   if (!response.ok) {
     const error=Object.assign(new Error(data?.message || (response.status === 502 ? 'The Node API is unavailable. Check the backend server and port.' : null) || `Request failed (${response.status}).`),{status:response.status});
     if(response.status===401 && generation===authGeneration && !path.startsWith('/auth/') && typeof window!=='undefined')window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
@@ -276,12 +280,12 @@ const server = {
     }),
   startDriverRun: (tripType, studentIds, location, confirmBoarding) =>
     request('/driver/trip/start', { method:'POST', body:{tripType, studentIds, location, confirmBoarding} }),
-  updateTrip: (action, studentId, tripId, location, confirmBoarding) =>
-    request('/driver/trip', { method: 'PATCH', body: { action, studentId, tripId, location, confirmBoarding } }),
+  updateTrip: (action, studentId, tripId, location, confirmBoarding, confirmEarlyFinish=false) =>
+    request('/driver/trip', { method: 'PATCH', timeoutMs:60_000, body: { action, studentId, tripId, location, confirmBoarding, confirmEarlyFinish } }),
   rerouteNavigation: (tripId, version, targetId, location) =>
-    request('/driver/trip/navigation-reroute', { method: 'POST', body: { tripId, version, targetId, location } }),
+    request('/driver/trip/navigation-reroute', { method: 'POST', timeoutMs:60_000, body: { tripId, version, targetId, location } }),
   checkTraffic: (tripId, version, location) =>
-    request('/driver/trip/traffic', { method: 'POST', body: { tripId, version, location } }),
+    request('/driver/trip/traffic', { method: 'POST', timeoutMs:60_000, body: { tripId, version, location } }),
 };
 
 export const api = isDemo ? demo : server;

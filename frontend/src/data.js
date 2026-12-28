@@ -1,5 +1,5 @@
-export const SCHOOL = { n: 'Amman Modern School', lat: 31.98, lng: 35.87 },
-  DEPOT = { n: 'Bus depot, Sweifieh', lat: 31.957, lng: 35.859 };
+export const SCHOOL = { n: 'Al Hussein Technical University (HTU)', lat: 31.972715218162026, lng: 35.83158015093382 },
+  DEPOT = SCHOOL;
 export const AREAS = {
   Abdoun: [31.9454, 35.8892],
   'Jabal Amman': [31.95, 35.923],
@@ -33,8 +33,8 @@ const drivers = [
   { id: 'D-02', name: 'Ahmad Zreiqat', phone: '0790 000 102', bus: 'BUS-02' },
 ];
 const buses = [
-  { id: 'BUS-01', plate: '12-34567', cap: 30, start: DEPOT.n },
-  { id: 'BUS-02', plate: '15-76543', cap: 25, start: DEPOT.n },
+  { id: 'BUS-01', plate: '12-34567', cap: 30, start: SCHOOL.n, school: SCHOOL },
+  { id: 'BUS-02', plate: '15-76543', cap: 25, start: SCHOOL.n, school: SCHOOL },
 ];
 const history = [
   { id: 'T-0003', date: '2026-10-29', bus: 'BUS-01', stops: 8, km: 31.4, min: 62, by: 'Optimized' },

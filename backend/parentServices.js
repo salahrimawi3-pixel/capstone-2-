@@ -191,6 +191,8 @@ export async function archiveParentHistory(db,tripId) {
     WHERE t.TRIP_ID=:id AND t.STATUS='COMPLETED' AND t.STARTED_AT IS NOT NULL AND t.FINISHED_AT IS NOT NULL
     ON CONFLICT (TRIP_ID,STUDENT_ID,STARTED_AT) DO NOTHING`,{id:tripId});
 }
+// A closed afternoon run does not establish a home handover for pending/onboard stops.
+const unconfirmedHomeDropoff=(type,status)=>type==='AFTERNOON'&&['PENDING','PICKED_UP'].includes(status);
 export async function parentHistory(db,actor,childId) {
   const child=await ownedChild(db,actor,childId);
   const rows=await db.rows(`SELECT h.TRIP_ID,TO_CHAR(h.TRIP_DATE, 'YYYY-MM-DD') AS DAY,h.BUS_ID,h.PLATE,h.STATUS,
@@ -208,7 +210,7 @@ export async function parentHistory(db,actor,childId) {
     AND NOT EXISTS(SELECT 1 FROM PARENT_TRIP_HISTORY h WHERE h.STUDENT_ID=a.STUDENT_ID AND h.TRIP_DATE=a.ABSENCE_DATE)
     AND NOT EXISTS(SELECT 1 FROM TRIPS t JOIN TRIP_STOPS x ON x.TRIP_ID=t.TRIP_ID WHERE x.STUDENT_ID=a.STUDENT_ID AND t.TRIP_DATE=a.ABSENCE_DATE AND t.STATUS='COMPLETED')
     ORDER BY DAY DESC, FINISHED DESC FETCH FIRST 100 ROWS ONLY`,{student:child.STUDENT_ID,today:parentToday()});
-  return rows.map((r,i)=>({id:String(r.TRIP_ID)+'-'+i,date:r.DAY,bus:String(r.BUS_ID),plate:r.PLATE,type:r.TRIP_TYPE,status:r.STATUS,pickup:r.PICKUP,arrival:r.STATUS==='DROPPED'?r.FINISHED:null}));
+  return rows.map((r,i)=>({id:String(r.TRIP_ID)+'-'+i,date:r.DAY,bus:String(r.BUS_ID),plate:r.PLATE,type:r.TRIP_TYPE,status:unconfirmedHomeDropoff(r.TRIP_TYPE,r.STATUS)?'NOT_DROPPED':r.STATUS,pickup:r.PICKUP,arrival:r.STATUS==='DROPPED'?r.FINISHED:null}));
 }
 
 // Called only after a validated GPS fix is stored for the assigned active trip.
@@ -250,6 +252,7 @@ export async function parentTripDetails(db,child,tripRow,trip,now=Date.now(),act
     // Do not present a countdown that has expired as "arrived". No extra API call.
     if(seconds!=null&&calculatedAge!=null&&Number(seconds)>calculatedAge&&calculatedAge<=300) eta=Math.ceil((Number(seconds)-calculatedAge)/60);
   }
+  const unconfirmed=tripRow?.STATUS==='COMPLETED'&&unconfirmedHomeDropoff(tripRow.TRIP_TYPE,own?.STATUS);
   const notifications=[];
   const add=(type,message,time)=>{if(time) notifications.push({id:(tripRow?.TRIP_ID??'')+'-'+type+'-'+time,type,message,time});};
   if(own?.STATUS==='PENDING'||own?.STATUS==='PICKED_UP'||own?.STATUS==='DROPPED') add('approaching',afternoon?'Bus is approaching your home.':'Bus is approaching your pickup location.',own.APPROACHED);
@@ -262,8 +265,12 @@ export async function parentTripDetails(db,child,tripRow,trip,now=Date.now(),act
     const finish=await first(db,'SELECT CAST(FINISHED_AT AS TEXT) AS FINISHED FROM TRIPS WHERE TRIP_ID=:id',{id:tripRow.TRIP_ID});
     add('arrival',afternoon?'Your child was dropped off at home.':'Your child arrived at school.',afternoon?own.PICKUP:finish?.FINISHED);
   }
+  if(unconfirmed){
+    const finish=await first(db,'SELECT CAST(FINISHED_AT AS TEXT) AS FINISHED FROM TRIPS WHERE TRIP_ID=:id',{id:tripRow.TRIP_ID});
+    add('unconfirmed-home','The trip ended without a confirmed home drop-off. Contact the school to verify your child’s arrival.',finish?.FINISHED);
+  }
   for(const a of absences) add('absence-'+a.date,'Absence reported for '+a.date+'.',a.reported);
   const useSnapshot=own && ['PLANNED','IN_PROGRESS'].includes(tripRow?.STATUS) && ['PENDING','PICKED_UP'].includes(own.STATUS);
   const pickup=useSnapshot?{lat:own.LATITUDE,lng:own.LONGITUDE,area:own.ADDRESS}: {lat:child.lat,lng:child.lng,area:child.area};
-  return {day,absences,stopStatus:own?.STATUS??null,tracking,location,eta,etaAt:eta!=null?now+eta*60000:null,calculatedAge,stopsBefore,pickup,notifications,generatedAt:now};
+  return {day,absences,stopStatus:unconfirmed?'NOT_DROPPED':own?.STATUS??null,tracking,location,eta,etaAt:eta!=null?now+eta*60000:null,calculatedAge,stopsBefore,pickup,notifications,generatedAt:now};
 }

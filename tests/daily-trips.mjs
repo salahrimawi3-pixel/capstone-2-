@@ -106,7 +106,7 @@ let d=(await dashboard(db,newDriver,undefined,pm)).trip;
 assert.equal(d.route.endsAtSchool,false);
 assert.equal(d.route.path.at(-1).id,d.route.remainingOrder.at(-1).id);
 await assert.rejects(updateTrip(db,newDriver,{action:'pickup',tripId:pm,studentId:'1'},builder,null),/not valid/);
-await assert.rejects(updateTrip(db,newDriver,{action:'finish',tripId:pm},builder,null),/all home drop-offs/);
+await assert.rejects(updateTrip(db,newDriver,{action:'finish',tripId:pm},builder,null),/home drop-offs are still unconfirmed/);
 const now=Date.now();
 await recordFleetLocation(db,newDriver,{tripId:pm,location:{lat:31.95,lng:35.90,accuracy:10,timestamp:now}},()=>now);
 assert.equal((await adminFleet(db,admin,now)).buses.find(b=>b.id==='1').type,'AFTERNOON');

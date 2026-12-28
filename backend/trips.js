@@ -92,6 +92,11 @@ async function loadTrip(db, trip, bus) {
   const point = row => ({ id: String(row.STUDENT_ID), name: row.NAME, area: row.ADDRESS ?? '',
     lat: row.LATITUDE, lng: row.LONGITUDE });
   const afternoon = trip.TRIP_TYPE === 'AFTERNOON';
+  // Historical trips retain their original school after the fleet is moved to HTU.
+  if(trip.SCHOOL_ID!=null&&Number(trip.SCHOOL_ID)!==Number(bus.schoolId)){
+    const original=await first(db,'SELECT NAME,LATITUDE,LONGITUDE FROM SCHOOLS WHERE SCHOOL_ID=:id',{id:trip.SCHOOL_ID});
+    if(original)bus={...bus,school:{n:original.NAME,lat:original.LATITUDE,lng:original.LONGITUDE}};
+  }
   const reported = new Set((await absencesForDay(db,trip.DAY ?? ammanDay(),trip.BUS_ID)).map(a=>a.id));
   const included = stops.filter(row => !(row.STATUS === 'ABSENT' && (afternoon || reported.has(String(row.STUDENT_ID)))));
   const order = included.map(point);
@@ -106,7 +111,7 @@ async function loadTrip(db, trip, bus) {
   const duration = guidancePending?null:minutes(routeRow.TOTAL_DURATION_S);
   const arrivalMinutes = included.map(row => row.ETA_OFFSET_SECONDS == null ? null : minutes(row.ETA_OFFSET_SECONDS));
   // A legacy afternoon stop marked PICKED_UP is still on board, not delivered.
-  const remainingOrder = stops.filter(row => row.STATUS === 'PENDING' || (afternoon && row.STATUS === 'PICKED_UP')).map(point);
+  const remainingOrder = trip.STATUS==='COMPLETED' ? [] : stops.filter(row => row.STATUS === 'PENDING' || (afternoon && row.STATUS === 'PICKED_UP')).map(point);
   const route = {
     id: String(routeRow.ROUTE_ID), version: trip.CURRENT_ROUTE_VERSION, order,
     remainingOrder, path: guidancePending||afternoon&&!remainingOrder.length ? [...remainingOrder] : [start, ...remainingOrder, ...(afternoon?[]:[bus.school])], school: bus.school, endsAtSchool: !afternoon, tripType: trip.TRIP_TYPE,
@@ -170,7 +175,7 @@ export async function dashboard(db, actor, childId, selectedTrip, freshRoute, re
     const pickupIndex = trip.route.order.findIndex(stop => stop.id === child.id);
     // Limit parent responses to their own stop and its estimated timings.
     trip.route.order = trip.route.order.filter(stop => stop.id === child.id);
-    trip.route.path = [bus.school, ...trip.route.order, ...(trip.type==='AFTERNOON'?[]:[bus.school])];
+    trip.route.path = [trip.route.school, ...trip.route.order, ...(trip.type==='AFTERNOON'?[]:[trip.route.school])];
     trip.route.optimized.arrivalMinutes = [trip.route.optimized.arrivalMinutes[pickupIndex] ?? null];
     // Never include the driver's precise location or other children's stops in a parent response.
     delete trip.route.remainingOrder;
@@ -577,8 +582,14 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     // Safe retry if the first Finish response was lost. No second history or audit entry.
     if(row.STATUS==='COMPLETED')return {alreadyCompleted:true};
     expect(row.STATUS === 'IN_PROGRESS', 'Only an active trip can finish.', 409);
+    let unconfirmedDropoffs=0;
     if (row.TRIP_TYPE==='AFTERNOON') {
-      expect(!await first(db,"SELECT STUDENT_ID FROM TRIP_STOPS WHERE TRIP_ID=:id AND STATUS NOT IN ('DROPPED','ABSENT') FETCH FIRST 1 ROW ONLY",{id}), 'Confirm all home drop-offs before finishing.',409);
+      const pending=await first(db,"SELECT COUNT(*) AS N FROM TRIP_STOPS WHERE TRIP_ID=:id AND STATUS NOT IN ('DROPPED','ABSENT')",{id});
+      unconfirmedDropoffs=Number(pending.N);
+      expect(unconfirmedDropoffs===0||body.confirmEarlyFinish===true,'Some home drop-offs are still unconfirmed. Confirm that you want to finish early.',409);
+      // Keep pending/onboard stops intact: ending a run is not a home handover.
+      // A completed afternoon run with pending stops is shown as unconfirmed.
+      await db.execute("UPDATE TRIP_STOPS SET ETA_OFFSET_SECONDS=NULL WHERE TRIP_ID=:id AND STATUS NOT IN ('DROPPED','ABSENT')",{id});
     } else {
       await db.execute("UPDATE TRIP_STOPS SET STATUS = CASE STATUS WHEN 'PICKED_UP' THEN 'DROPPED' ELSE 'ABSENT' END WHERE TRIP_ID = :id AND STATUS IN ('PENDING', 'PICKED_UP')", { id });
     }
@@ -586,6 +597,7 @@ export async function updateTrip(db, actor, body, buildRoute, googleKey) {
     await db.execute("UPDATE TRIPS SET STATUS = 'COMPLETED', FINISHED_AT = LOCALTIMESTAMP WHERE TRIP_ID = :id", { id });
     await archiveParentHistory(db,id);
     await db.execute('DELETE FROM FLEET_LIVE_POSITIONS WHERE TRIP_ID = :id', { id });
+    return {unconfirmedDropoffs};
   } else if (action === 'reset') {
     expect(row.TRIP_TYPE!=='AFTERNOON','Ask the administrator to plan the next afternoon trip. Completed drop-offs are retained.',409);
     expect(row.STATUS === 'COMPLETED' || row.STATUS === 'CANCELLED', 'Finish the current trip before starting a new one.', 409);

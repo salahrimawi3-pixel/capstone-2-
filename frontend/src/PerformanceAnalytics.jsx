@@ -195,6 +195,7 @@ export function PerformanceAnalytics({ data }) {
   if (isDemo) return <div className="card"><h2>Performance analytics</h2><p>Connect the production backend to see real route comparisons and driver GPS. Demo positions are not shown as live.</p></div>;
   const trips = (report?.trips ?? []).filter(t=>!type||t.type===type);
   const totals = summarizeAnalytics(trips);
+  const earlyDropoffs=trips.filter(row=>row.unconfirmedDropoffs>0);
   const has = totals.comparable > 0;
   const tracked = trips.filter(row=>row.routingUsage);
   const matrixElements = tracked.reduce((total,row)=>total+row.routingUsage.matrixElements,0);
@@ -216,7 +217,7 @@ export function PerformanceAnalytics({ data }) {
           <Stat label="Time saved (estimated)" value={has ? duration(totals.deltaS) : '—'} note={has ? percentage(totals.timePercent) + ' reduction' : 'No comparable plans'} positive={has ? totals.deltaS >= 0 : null}/>
           <Stat label="Distance saved (estimated)" value={has ? distance(totals.deltaM) : '—'} note={has ? percentage(totals.distancePercent) + ' reduction' : 'No comparable plans'} positive={has ? totals.deltaM >= 0 : null}/>
           <Stat label="Fuel saved (estimated)" value={has ? fmt(totals.fuelLiters) + ' L' : '—'} note="Assumes 0.28 L per km" positive={has ? totals.deltaM >= 0 : null}/>
-          <Stat label="Completed trips" value={totals.completed} note={totals.count + ' trips in selected period'}/>
+          <Stat label="Finished trips" value={totals.completed} note={earlyDropoffs.length?earlyDropoffs.length+' with unconfirmed drop-offs':totals.count + ' trips in selected period'}/>
         </div>
         {has ? <div className="grid g2"><CompareBars label="Total planned travel time" manual={totals.manualSeconds} optimized={totals.optimizedSeconds} format={duration}/><CompareBars label="Total planned road distance" manual={totals.manualMeters} optimized={totals.optimizedMeters} format={distance}/></div> :
           <p className="mu">Save an optimized trip to see estimated savings.</p>}
@@ -230,7 +231,7 @@ export function PerformanceAnalytics({ data }) {
         <p className="mu">Conservative estimate before free allowances, credits or discounts. Reservations include failed attempts; excludes map loads and discarded previews from trip totals. Google Cloud Billing is the actual bill.</p>
                 <h3 className="spaced">Trip performance</h3>
         <div className="sc">{trips.length ? <Table columns={[
-          ['Trip', 'id'], ['Date', 'date'], ['Bus', 'bus'], ['Trip type','typeText'], ['Status', 'status'], ['Stops', 'stops'],
+          ['Trip', 'id'], ['Date', 'date'], ['Bus', 'bus'], ['Trip type','typeText'], ['Status', 'status'], ['Stops', 'stops'], ['Unconfirmed drop-offs','unconfirmedDropoffs'],
           ['Manual km', 'manualKm'], ['Optimized km', 'optimizedKm'], ['Manual min', 'manualMin'], ['Optimized min', 'optimizedMin'],
           ['Saved min', 'saved'], ['Actual elapsed min', 'actual'], ['Matrix elements / allowance', 'matrixUsage'], ['Est. Routes cost', 'routingCost'], ['Algorithm', 'algorithm'], ['Source', 'source']
         ]} rows={trips.map(row => ({ ...row, typeText:row.type==='AFTERNOON'?'Afternoon':'Morning',manualKm: row.comparable ? fmt(row.manualMeters / 1000) : '—',

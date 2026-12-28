@@ -183,3 +183,23 @@ node tests/routing-cost.mjs
   with the database administrator before adding buses.
 - No new SQL migration is required for this patch, assuming the previous
   routing-usage, audit-log, parent and daily-trip migrations were applied.
+
+### Finish drop-off early and use HTU as the single school
+
+The Finish trip control is available during an active afternoon trip. If any
+home drop-offs are still unconfirmed, a confirmation is required. Finishing
+does not mark those students as dropped off or absent: the parent view/history
+reports an unconfirmed home drop-off, analytics counts the unconfirmed stops,
+and the audit log records their count. No GPS or routing API request is needed
+to finish. The driver can start another independent run afterwards.
+
+Apply the code patch, deploy both services, and safely finish every active trip
+first. Then run `database/14_single_htu_school_postgres.sql` in Supabase SQL
+Editor. The migration refuses to run if there is an active trip. It establishes
+Al Hussein Technical University (HTU), at 31.972715218162026, 35.83158015093382
+(the database may round to six decimal places), as the only active school;
+assigns every bus and student to HTU; and cancels unstarted plans that were
+calculated for a different school. Completed trip and original school records
+are retained. Old planned trips can be recreated against HTU on demand.
+Do not rerun the seed script against production. New buses automatically
+inherit HTU. The five-minute traffic interval and routing budget are unchanged.

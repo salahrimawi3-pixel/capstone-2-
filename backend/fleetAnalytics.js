@@ -75,7 +75,7 @@ export function analyticsTrip(row) {
   const comparable = row.PLAN_KEY != null && [manualMeters, manualSeconds, optimizedMeters, optimizedSeconds].every(v => v != null);
   return { id: String(row.TRIP_ID), bus: String(row.BUS_ID), plate: row.PLATE_NUMBER, date: row.DAY,
     status: row.STATUS, type: row.TRIP_TYPE, algorithm: row.ALGORITHM ?? '', source: row.MATRIX_SOURCE ?? '',
-    stops: Number(row.STOPS ?? 0), picked: Number(row.PICKED ?? 0), comparable,
+    stops: Number(row.STOPS ?? 0), picked: Number(row.PICKED ?? 0), unconfirmedDropoffs:Number(row.UNCONFIRMED_DROPOFFS??0), comparable,
     manualMeters: comparable ? manualMeters : null, manualSeconds: comparable ? manualSeconds : null,
     optimizedMeters: comparable ? optimizedMeters : null, optimizedSeconds: comparable ? optimizedSeconds : null,
     actualSeconds: row.STATUS === 'COMPLETED' ? numeric(row.ACTUAL_SECONDS) : null,
@@ -97,7 +97,8 @@ export async function adminAnalytics(db, actor, query = {}, budget = matrixSetti
     t.TRAFFIC_CHECK_COUNT, t.TRAFFIC_REROUTE_COUNT, t.NAVIGATION_REROUTE_COUNT,
     usage.MATRIX_ELEMENTS, usage.MATRIX_LIMIT, usage.ROUTE_PRO, usage.ROUTE_ENTERPRISE,
     (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID) AS STOPS,
-    (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID AND (x.STATUS='DROPPED' OR (t.TRIP_TYPE<>'AFTERNOON' AND x.STATUS='PICKED_UP'))) AS PICKED
+    (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID = t.TRIP_ID AND (x.STATUS='DROPPED' OR (t.TRIP_TYPE<>'AFTERNOON' AND x.STATUS='PICKED_UP'))) AS PICKED,
+    (SELECT COUNT(*) FROM TRIP_STOPS x WHERE x.TRIP_ID=t.TRIP_ID AND t.TRIP_TYPE='AFTERNOON' AND t.STATUS='COMPLETED' AND x.STATUS IN ('PENDING','PICKED_UP')) AS UNCONFIRMED_DROPOFFS
     FROM TRIPS t JOIN BUSES b ON b.BUS_ID = t.BUS_ID
     LEFT JOIN ROUTING_USAGE usage ON usage.SCOPE=COALESCE(t.ROUTING_USAGE_KEY,'trip:' || CAST(t.TRIP_ID AS TEXT))
     LEFT JOIN BUS_ROUTES r ON r.ROUTE_ID = (SELECT MAX(a.ROUTE_ID) FROM BUS_ROUTES a

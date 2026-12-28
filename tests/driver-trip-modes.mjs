@@ -118,7 +118,7 @@ assert.equal(calls.at(-1).origin.n,'School');
 view=await trip(pm.id);
 assert.equal(view.route.endsAtSchool,false);
 assert.equal(view.route.path.at(-1).id,view.route.remainingOrder.at(-1).id);
-await assert.rejects(update(pm.id,'finish'),/all home drop-offs/);
+await assert.rejects(update(pm.id,'finish'),/home drop-offs are still unconfirmed/);
 assert.equal(getStatus(pm.id),'IN_PROGRESS');
 // Previous versions may have marked an onboard afternoon student PICKED_UP.
 // They must still be delivered, not silently converted to DROPPED by Finish.
@@ -127,7 +127,7 @@ sqlite.prepare("UPDATE TRIP_STOPS SET STATUS='PICKED_UP' WHERE TRIP_ID=? AND STU
 view=await trip(pm.id);
 assert.ok(view.route.remainingOrder.some(s=>s.id===legacy));
 assert.ok(!view.pickedUpIds.includes(legacy));
-await assert.rejects(update(pm.id,'finish'),/all home drop-offs/);
+await assert.rejects(update(pm.id,'finish'),/home drop-offs are still unconfirmed/);
 const target=view.route.remainingOrder[0].id;
 const count=calls.length;
 await update(pm.id,'dropoff',{studentId:target});
@@ -139,7 +139,7 @@ assert.equal(deferred.route.optimized.minutes,null);
 assert.equal(deferred.route.encodedPolyline,null);
 assert.equal(deferred.route.path.length,1,'No fabricated origin or road line');
 assert.equal(calls.length,count,'No Google call without a usable GPS origin');
-await assert.rejects(update(pm.id,'finish'),/all home drop-offs/);
+await assert.rejects(update(pm.id,'finish'),/home drop-offs are still unconfirmed/);
 await update(pm.id,'dropoff',{studentId:target});assert.equal(calls.length,count,'Retry is idempotent');
 const current=loc(31.953,35.904);
 await update(pm.id,'reroute',{location:current});
@@ -200,6 +200,47 @@ const lastHome=(await trip(pm3.id)).route.remainingOrder[0].id;
 await update(pm3.id,'dropoff',{studentId:lastHome});
 await update(pm3.id,'finish');assert.equal(getStatus(pm3.id),'COMPLETED');
 assert.equal(sqlite.prepare('SELECT COUNT(*) AS N FROM FLEET_LIVE_POSITIONS WHERE TRIP_ID=?').get(pm3.id).N,0);
+
+// Early finish works with a partial run and does not falsely announce arrival.
+const early=await start('AFTERNOON');
+await update(early.id,'dropoff',{studentId:'3',location:loc()});
+const remainingBefore=await trip(early.id);
+assert.deepEqual(remainingBefore.route.remainingOrder.map(s=>s.id),['1']);
+const beforeEarlyFinish=calls.length;
+await assert.rejects(update(early.id,'finish'),/unconfirmed/);
+await assert.rejects(update(early.id,'finish',{confirmEarlyFinish:'true'}),/unconfirmed/);
+assert.equal(getStatus(early.id),'IN_PROGRESS');
+assert.deepEqual(await update(early.id,'finish',{confirmEarlyFinish:true}),{unconfirmedDropoffs:1});
+assert.equal(getStatus(early.id),'COMPLETED');
+assert.equal(calls.length,beforeEarlyFinish,'Finish early never calls Google');
+const afterEarly=await trip(early.id);
+assert.deepEqual(afterEarly.route.remainingOrder,[]);
+assert.deepEqual(afterEarly.pickedUpIds,['3']);
+assert.equal(sqlite.prepare('SELECT STATUS FROM TRIP_STOPS WHERE TRIP_ID=? AND STUDENT_ID=1').get(early.id).STATUS,'PENDING');
+const parentEarly=await dashboard(db,parent,'1',undefined,undefined,'AFTERNOON');
+assert.equal(parentEarly.trip.id,String(early.id));
+assert.equal(parentEarly.details.stopStatus,'NOT_DROPPED');
+assert.equal(parentEarly.details.location,null);
+assert.equal(parentEarly.details.eta,null);
+assert.ok(parentEarly.details.notifications.some(n=>n.type==='unconfirmed-home'));
+assert.ok(!parentEarly.details.notifications.some(n=>n.type==='arrival'));
+assert.equal((await parentHistory(db,parent,'1')).find(h=>h.id.startsWith(early.id+'-')).status,'NOT_DROPPED');
+assert.equal((await adminAnalytics(db,admin)).trips.find(t=>t.id===String(early.id)).unconfirmedDropoffs,1);
+assert.deepEqual(await update(early.id,'finish',{confirmEarlyFinish:true}),{alreadyCompleted:true});
+const repeat=await start('AFTERNOON');
+assert.notEqual(repeat.id,early.id);
+assert.equal((await trip(repeat.id)).pickedUpIds.length,0);
+assert.deepEqual(await update(repeat.id,'finish',{confirmEarlyFinish:true}),{unconfirmedDropoffs:2});
+
+// A fleet school migration must not rewrite a completed run's school.
+sqlite.exec("INSERT INTO SCHOOLS(SCHOOL_ID,NAME,LATITUDE,LONGITUDE) VALUES (2,'Al Hussein Technical University (HTU)',31.972715,35.831580); UPDATE SCHOOLS SET IS_ACTIVE=0 WHERE SCHOOL_ID=1; UPDATE BUSES SET SCHOOL_ID=2; UPDATE STUDENTS SET SCHOOL_ID=2;");
+const htuRun=await start('AFTERNOON');
+assert.equal(calls.at(-1).origin.n,'Al Hussein Technical University (HTU)');
+assert.equal(calls.at(-1).origin.lat,31.972715);
+assert.equal(calls.at(-1).origin.lng,35.83158);
+assert.equal((await trip(early.id)).route.school.n,'School','Completed run retains its original school');
+await update(htuRun.id,'finish',{confirmEarlyFinish:true});
+console.log('PASS: early finish preserves unconfirmed drop-offs and parent alerts, stops GPS and routing, records analytics, permits repeats, and uses HTU for new runs while retaining historical school.');
 
 // Future absence cancellation: authorization, both trip types, no matrix on
 // ordered replan, restored roster, idempotent retry and rollback on failure.

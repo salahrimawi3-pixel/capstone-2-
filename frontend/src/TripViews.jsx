@@ -113,7 +113,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const recentLocation = (precise=false) => isFreshLocation(gps.latest.current)&&(!precise||gps.latest.current.accuracy<=100)
     ? Promise.resolve(gps.latest.current) : currentDriverLocation();
   useEffect(() => {
-    if (isDemo || !driver || !bus || !tripId || !navigating || !monitorEnabled || guidancePending) return;
+    if (isDemo || !driver || !bus || !tripId || !navigating || !monitorEnabled || guidancePending || confirmFinish) return;
     let cancelled = false;
     let timer;
     async function tick() {
@@ -144,7 +144,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     // No immediate duplicate request after starting, picking up, or rerouting.
     timer = setTimeout(tick, checkIntervalMs);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [tripId, tripStatus, routeVersion, monitorEnabled, onSaved, Boolean(driver), Boolean(bus), navigating, guidancePending, afternoon]);
+  }, [tripId, tripStatus, routeVersion, monitorEnabled, onSaved, Boolean(driver), Boolean(bus), navigating, guidancePending, afternoon, confirmFinish]);
 
   // Listen for parent absences and server-side route changes without requesting
   // Google routes or remounting the current navigation map.
@@ -203,12 +203,12 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
   const count = route.order.filter(({ id }) => pickedUpIds.includes(id)).length;
   const remainingStudents = afternoon?route.order.filter(s=>!pickedUpIds.includes(s.id)):pendingStudents(route,pickedUpIds);
   const next = afternoon?remainingStudents[0]:nextPickup(route, pickedUpIds);
-  const canFinishDropoff=afternoon&&remainingStudents.length===0;
+  const allDropoffsConfirmed=afternoon&&remainingStudents.length===0;
   const nextIndex = route.order.findIndex(({ id }) => id === next?.id);
   const nextTarget = next ?? (endsAtSchool ? school : undefined);
 
   async function rerouteNavigation(location, targetId) {
-    if (working.current || !navigating || document.hidden) return null;
+    if (working.current || confirmFinish || !navigating || document.hidden) return null;
     working.current = true;operationEpoch.current++;
     setBusy(true);
     try {
@@ -223,9 +223,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     }
   }
 
-  async function update(action, studentId) {
+  async function update(action, studentId, confirmEarlyFinish=false) {
     if (working.current) return;
-    if(action==='finish'&&afternoon&&!canFinishDropoff){setError('Confirm all home drop-offs before finishing.');return;}
     working.current = true;operationEpoch.current++;
     setBusy(true);
     setError('');
@@ -240,7 +239,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
         if(remainingStudents.length>1&&isFreshLocation(fix)&&fix.accuracy<=100)location=fix;
       }else if(needsLocation)location=await recentLocation(afternoon||action==='start');
       if(!isDemo&&action==='start'&&!isPreciseLocation(location))throw new Error('Allow accurate location access and retry while safely parked.');
-      const updated=await api.updateTrip(action, studentId, trip.id, location, afternoon && boarding);
+      const updated=await api.updateTrip(action, studentId, trip.id, location, afternoon && boarding, confirmEarlyFinish);
       onSaved(updated);
       setTrafficCheck(null);
       if (action === 'start' || action === 'reset') setMonitorEnabled(true);
@@ -263,7 +262,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
     }
   }
 
-  if(!isDemo&&status==='active'&&canFinishDropoff)return <div className="centered driver">
+  if(!isDemo&&status==='active'&&allDropoffsConfirmed)return <div className="centered driver">
     <div className="row"><h2>Drop-off complete</h2><Button disabled={busy} onClick={reload}>Refresh trip</Button></div>
     <div className="card driver-run-completion">
       <span className="driver-mode-icon"><Icon name="home" size={30}/></span>
@@ -348,8 +347,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
           </ol> : <p className="mu">{afternoon?'All home drop-offs confirmed.':'All students picked up. Continue to school.'}</p>}
         </section>}
         {!isDemo&&status==='active'&&afternoon&&<div className="dropoff-finish-control">
-          <Button className="full" variant="pri" disabled={busy||!canFinishDropoff} onClick={()=>update('finish')}>Finish trip</Button>
-          {remainingStudents.length>0&&<small className="mu">Available after all {remainingStudents.length} remaining home drop-offs are confirmed.</small>}
+          <Button className="full" variant="pri" disabled={busy} onClick={()=>remainingStudents.length?setConfirmFinish(true):update('finish')}>Finish trip</Button>
+          {remainingStudents.length>0&&<small className="mu">{remainingStudents.length} unconfirmed {remainingStudents.length===1?'drop-off':'drop-offs'}. You can finish early if needed.</small>}
         </div>}
         {!isDemo && navigating && !guidancePending && (
           <div className="next-stop">
@@ -402,7 +401,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             </Button>
           </p>
         )}
-        {status === 'active' && (afternoon ? isDemo && canFinishDropoff : (!navigating || next)) && (
+        {status === 'active' && (afternoon ? isDemo : (!navigating || next)) && (
           <p>
             <Button
               variant={navigating ? '' : 'pri'}
@@ -467,7 +466,8 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             setError('');
           }}
         >
-          <p className="mu">Some students are still marked as waiting. Finish the run anyway?</p>
+          {afternoon?<><p>{remainingStudents.length} {remainingStudents.length===1?'student has':'students have'} an unconfirmed home drop-off.</p>
+            <p className="mu">Finishing stops live tracking and leaves those students marked as unconfirmed, not dropped off. Only finish when everyone is safely accounted for and the school has been informed.</p></>:<p className="mu">Some students are still marked as waiting. Finish the run anyway?</p>}
           {error && (
             <p className="error" role="alert">
               {error}
@@ -483,7 +483,7 @@ export function DriverTrip({ data, onSaved, notify, refresh }) {
             >
               Cancel
             </Button>
-            <Button variant="pri" disabled={busy} onClick={() => update('finish')}>
+            <Button variant="pri" disabled={busy} onClick={() => update('finish',undefined,afternoon)}>
               Finish anyway
             </Button>
           </div>

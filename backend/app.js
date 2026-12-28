@@ -287,7 +287,7 @@ export function createApp(db, config) {
       // A repeated pickup/drop-off returns no fresh route and must not count twice.
       if(!freshRoute?.alreadyCompleted&&(!['pickup','dropoff'].includes(action)||freshRoute))await recordAudit(tx,req.actor,{
         category:action==='reroute'?'Routing':'Trips',action:actions[action],target:'Trip',id:identifier(tripId),
-        details:{...(['pickup','dropoff'].includes(action)?{studentId:identifier(studentId)}:{}),...(freshRoute?.version?{routeVersion:freshRoute.version}:{})}
+        details:{...(['pickup','dropoff'].includes(action)?{studentId:identifier(studentId)}:{}),...(freshRoute?.version?{routeVersion:freshRoute.version}:{}),...(action==='finish'?{unconfirmedDropoffs:freshRoute?.unconfirmedDropoffs??0}:{})}
       });
       return dashboard(tx, req.actor, undefined, req.body.action==='finish'?undefined:identifier(req.body.tripId), freshRoute);
     });
