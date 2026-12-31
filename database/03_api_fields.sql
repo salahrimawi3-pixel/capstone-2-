@@ -1,3 +1,8 @@
--- Apply once after the seed, or apply this file alone to an existing Capstone schema.
-ALTER TABLE TRIP_STOPS ADD (ETA_OFFSET_SECONDS NUMBER CHECK (ETA_OFFSET_SECONDS >= 0));
-ALTER TABLE BUS_ROUTES ADD (PLAN_KEY VARCHAR2(36) UNIQUE, MATRIX_SOURCE VARCHAR2(100));
+-- PostgreSQL API fields. Safe to run once after the base schema.
+BEGIN;
+ALTER TABLE public.trip_stops
+  ADD COLUMN IF NOT EXISTS eta_offset_seconds BIGINT CHECK (eta_offset_seconds >= 0);
+ALTER TABLE public.bus_routes
+  ADD COLUMN IF NOT EXISTS plan_key VARCHAR(36) UNIQUE,
+  ADD COLUMN IF NOT EXISTS matrix_source VARCHAR(100);
+COMMIT;

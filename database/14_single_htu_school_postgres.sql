@@ -24,6 +24,11 @@ BEGIN
       OVERRIDING SYSTEM VALUE
       VALUES (htu_id, 'Al Hussein Technical University (HTU)', 'Amman, Jordan',
         31.972715218162026, 35.83158015093382, '07:30', '14:00', 0);
+    -- The explicit ID must not leave the identity sequence behind after a fresh install.
+    -- Never move an already-advanced sequence backwards.
+    PERFORM setval(pg_get_serial_sequence('public.schools', 'school_id'),
+      GREATEST(htu_id, COALESCE(pg_sequence_last_value(
+        pg_get_serial_sequence('public.schools', 'school_id')::regclass), 0)), TRUE);
   ELSE
     -- Existing coordinates may be rounded by the NUMERIC(9,6) columns.
     location_changed := ABS(previous_lat - 31.972715218162026) > 0.000001
